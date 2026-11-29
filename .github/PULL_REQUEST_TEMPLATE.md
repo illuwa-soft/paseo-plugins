@@ -10,6 +10,7 @@
 - [ ] `herald`
 - [ ] `model-pricing`
 - [ ] `firstmate`
+- [ ] `browser-only`
 - [ ] Repo-level (docs, CI, config)
 
 ## Checks

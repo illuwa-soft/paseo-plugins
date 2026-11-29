@@ -3,7 +3,7 @@
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 Plugins for [Paseo](https://paseo.sh), one self-contained folder per plugin: `skills/`,
-`github-board/`, `launchd-jobs/`, `herald/`, `model-pricing/`, and `firstmate/`. Plugin code is trusted and
+`github-board/`, `launchd-jobs/`, `herald/`, `model-pricing/`, `firstmate/`, and `browser-only/`. Plugin code is trusted and
 unsandboxed — the server half runs next to the daemon with its files, processes, and credentials;
 the client half runs inside the Paseo app.
 
@@ -12,7 +12,8 @@ touching skill discovery, `github-board/AGENTS.md` before touching the `gh` quer
 caching, `launchd-jobs/AGENTS.md` before touching anything that calls `launchctl` or writes a
 plist, `herald/AGENTS.md` before touching the lifecycle hooks or the summary helper,
 `model-pricing/AGENTS.md` before touching where a price comes from or how it is cached,
-`firstmate/AGENTS.md` before touching the first mate's charter or how the board finds the crew. This
+`firstmate/AGENTS.md` before touching the first mate's charter or how the board finds the crew,
+`browser-only/AGENTS.md` before touching the injected browser instruction or which providers get the guard. This
 file is only what they share.
 
 ## This fork's CI is off by decision; local checks are the gate
@@ -35,11 +36,11 @@ The checks `checks.yml` runs, locally. The repo-level scripts run from the repo 
 plugin folders as arguments — with none they print a usage line and check nothing:
 
 ```bash
-node .github/scripts/check-plugin-consistency.mjs skills github-board launchd-jobs herald model-pricing firstmate
-node .github/scripts/check-changelog-bump.mjs origin/main skills github-board launchd-jobs herald model-pricing firstmate
-node .github/scripts/check-lucide-icons.mjs skills github-board launchd-jobs herald model-pricing firstmate
-node .github/scripts/check-comment-language.mjs skills github-board launchd-jobs herald model-pricing firstmate
-for p in skills github-board launchd-jobs herald model-pricing firstmate; do (cd "$p" && npm ci && npm run typecheck && npm test); done
+node .github/scripts/check-plugin-consistency.mjs skills github-board launchd-jobs herald model-pricing firstmate browser-only
+node .github/scripts/check-changelog-bump.mjs origin/main skills github-board launchd-jobs herald model-pricing firstmate browser-only
+node .github/scripts/check-lucide-icons.mjs skills github-board launchd-jobs herald model-pricing firstmate browser-only
+node .github/scripts/check-comment-language.mjs skills github-board launchd-jobs herald model-pricing firstmate browser-only
+for p in skills github-board launchd-jobs herald model-pricing firstmate browser-only; do (cd "$p" && npm ci && npm run typecheck && npm test); done
 ```
 
 ## There is no workspace root
@@ -74,7 +75,8 @@ paseo plugin logs skills          # load errors and stderr
 
 - The plugin id comes from `paseo-plugin.json`, which `paseo plugin init` seeds from the directory
   basename. The ids are `skills`, `github-board`, `launchd-jobs`, `herald`, `model-pricing`, and
-  `firstmate`.
+  `firstmate`. `browser-only` is the exception: its id stays `paseo-browser-only`, the id it was
+  installed under before it moved into this repo, so the daemon's existing config entry still applies.
 - **A failed reload stays failed.** Paseo does not restore the previous code.
 - **Never restart the daemon** — it manages the user's running agents.
 - The daemon needs `"pluginsEnabled": true` in its `config.json`, and **Paseo 0.9.0 or newer** —
@@ -331,7 +333,8 @@ optional.
 
 ### npm packages
 
-Every plugin here publishes to npm under the `@gpambrozio` scope as `@gpambrozio/paseo-<id>`, which is
+Every plugin here except `browser-only` (fork-only, `private: true`, never published and absent from
+`publish.yml`) publishes to npm under the `@gpambrozio` scope as `@gpambrozio/paseo-<id>`, which is
 how Paseo 0.9 installs them: the daemon writes a throwaway `package.json`, runs `npm install
 --ignore-scripts --legacy-peer-deps --omit=dev`, and loads the plugin out of `node_modules`. **That
 means `devDependencies` and `peerDependencies` are never installed on a user's machine, and npm
@@ -397,10 +400,10 @@ cost per plugin, not per release.
 
 ### The SDK dependency
 
-All six plugins now depend on the real published `@getpaseo/plugin`, pinned to an exact version —
+Every plugin now depends on the real published `@getpaseo/plugin`, pinned to an exact version —
 `0.11.0` for a plugin on 0.11's screen and sidebar API, `0.13.0` for `github-board`, whose GitHub
 logo is an inline SVG icon that SDK first types, `0.16.0` for `herald` and `firstmate`, which
-subscribe with `addHook`, and older pins for the rest, at the time of
+subscribe with `addHook`, `0.17.3` for `browser-only`, and older pins for the rest, at the time of
 writing. Pin it *exactly*: `npm install --save-dev` writes a caret, and a range here is the same bet
 on an unreleased shape that the prerelease trap below describes. `skills` used to ship a
 hand-written `paseo-plugin.d.ts` shim instead; it was deleted in the 0.8 migration, because every
