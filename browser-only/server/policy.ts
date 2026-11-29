@@ -1,6 +1,6 @@
-export const ENFORCED_PROVIDERS = new Set(["claude", "codex"]);
+const ENFORCED_PROVIDERS = new Set(["claude", "codex"]);
 
-export const BROWSER_ONLY_ENV = { PASEO_BROWSER_ONLY: "1" } as const;
+const BROWSER_ONLY_ENV = { PASEO_BROWSER_ONLY: "1" } as const;
 
 export const BROWSER_INSTRUCTION = [
   "Paseo browser policy: the Paseo browser (mcp__paseo__browser_*) is your default way to see the web.",
@@ -10,7 +10,7 @@ export const BROWSER_INSTRUCTION = [
   "- curl is fine for raw API data; web search itself stays as is.",
 ].join("\n");
 
-export const GUARD_INSTRUCTION =
+const GUARD_INSTRUCTION =
   "WebFetch, the browse MCP, chrome-devtools, Claude in Chrome, built-in browsers, and shell `open <url>` are denied by a PreToolUse guard while PASEO_BROWSER_ONLY=1.";
 
 export type SessionOpenRequest = {

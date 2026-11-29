@@ -5,8 +5,9 @@ Paseo가 여는 모든 agent 세션에 Paseo 브라우저(`mcp__paseo__browser_*
 
 ## 동작
 
-- `agent.session_open` 직전에 `appendSystemPrompt`로 지침을 붙인다. Paseo는 이 값을 Claude Code,
-  Codex, OpenCode, omp, 플러그인 provider에 모두 전달한다.
+- `agent.session_open` 직전에 `appendSystemPrompt`로 지침을 붙인다. Paseo(`2c2393f0a` 기준)는 이 값을
+  Claude Code, Codex, OpenCode, omp, 플러그인 provider에 전달한다. ACP 계열(copilot, cursor, kimi,
+  kiro, trae, generic ACP)은 시스템 프롬프트를 받지 않아 지침이 닿지 않는다.
 - provider의 `extends`를 `$PASEO_HOME/config.json`에서 따라가 기반이 `claude`나 `codex`이면
   `PASEO_BROWSER_ONLY=1`을 넣고 차단 문장을 덧붙인다. 실제 차단은
   `~/.agents/hooks/paseo_browser_guard.py` PreToolUse 훅이 한다. 이 훅은 이 저장소 밖에 있다.
