@@ -3,7 +3,7 @@
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 Plugins for [Paseo](https://paseo.sh), one self-contained folder per plugin: `skills/`,
-`github-board/`, `launchd-jobs/`, `herald/`, `model-pricing/`, and `firstmate/`. Plugin code is trusted and
+`github-board/`, `launchd-jobs/`, `herald/`, `model-pricing/`, `firstmate/`, and `browser-only/`. Plugin code is trusted and
 unsandboxed — the server half runs next to the daemon with its files, processes, and credentials;
 the client half runs inside the Paseo app.
 
@@ -35,11 +35,11 @@ The checks `checks.yml` runs, locally. The repo-level scripts run from the repo 
 plugin folders as arguments — with none they print a usage line and check nothing:
 
 ```bash
-node .github/scripts/check-plugin-consistency.mjs skills github-board launchd-jobs herald model-pricing firstmate
-node .github/scripts/check-changelog-bump.mjs origin/main skills github-board launchd-jobs herald model-pricing firstmate
-node .github/scripts/check-lucide-icons.mjs skills github-board launchd-jobs herald model-pricing firstmate
-node .github/scripts/check-comment-language.mjs skills github-board launchd-jobs herald model-pricing firstmate
-for p in skills github-board launchd-jobs herald model-pricing firstmate; do (cd "$p" && npm ci && npm run typecheck && npm test); done
+node .github/scripts/check-plugin-consistency.mjs skills github-board launchd-jobs herald model-pricing firstmate browser-only
+node .github/scripts/check-changelog-bump.mjs origin/main skills github-board launchd-jobs herald model-pricing firstmate browser-only
+node .github/scripts/check-lucide-icons.mjs skills github-board launchd-jobs herald model-pricing firstmate browser-only
+node .github/scripts/check-comment-language.mjs skills github-board launchd-jobs herald model-pricing firstmate browser-only
+for p in skills github-board launchd-jobs herald model-pricing firstmate browser-only; do (cd "$p" && npm ci && npm run typecheck && npm test); done
 ```
 
 ## There is no workspace root

@@ -1,0 +1,8 @@
+{
+  "id": "paseo-browser-only",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.17.3"
+  },
+  "name": "Paseo browser only"
+}
