@@ -319,6 +319,8 @@ export function toItem(node: GhSearchNode, detail: string | null): BoardItem {
     detail,
     // Only pull requests link issues; every other caller keeps the empty list.
     linkedIssues: [],
+    // Only the organisation board asks an issue for its pull requests.
+    linkedPullRequests: [],
     // Filled for open pull requests only, by fetchChecks; see attachChecks.
     checks: null,
     // Filled for draft and open pull requests, by fetchBranchStatuses.

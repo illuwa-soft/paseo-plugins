@@ -3,7 +3,11 @@ import { describe, expect, it } from "vitest";
 import type { BoardItem } from "../shared/board";
 import type { OrgBoardResult } from "../shared/org-board";
 import type { OrgBoardSettings } from "../shared/settings";
-import { deriveOrgBoardView, REST_COLUMN_NAME } from "./org-board-model";
+import {
+  deriveOrgBoardView,
+  linkedPullRequestBadge,
+  REST_COLUMN_NAME,
+} from "./org-board-model";
 
 function item(id: string, repository: string, updatedAt: string, author = "alice"): BoardItem {
   return {
@@ -18,6 +22,7 @@ function item(id: string, repository: string, updatedAt: string, author = "alice
     author,
     detail: null,
     linkedIssues: [],
+    linkedPullRequests: [],
     checks: null,
     branch: null,
   };
@@ -92,5 +97,19 @@ describe("deriveOrgBoardView", () => {
       { org: "org-b", message: "조직 'org-b'을(를) 찾을 수 없거나 접근 권한이 없습니다." },
     ]);
     expect(view.columns[0]?.count).toBe(0);
+  });
+});
+
+describe("linkedPullRequestBadge", () => {
+  it("says an open pull request is open, in the success tone", () => {
+    expect(
+      linkedPullRequestBadge({ number: 7, url: "https://github.com/org-a/repo-1/pull/7", state: "OPEN" }),
+    ).toEqual({ text: "PR #7 열림", tone: "open" });
+  });
+
+  it("says a merged pull request is merged, in the muted tone", () => {
+    expect(
+      linkedPullRequestBadge({ number: 5, url: "https://github.com/org-a/repo-1/pull/5", state: "MERGED" }),
+    ).toEqual({ text: "PR #5 머지됨", tone: "merged" });
   });
 });

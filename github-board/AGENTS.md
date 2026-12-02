@@ -25,8 +25,8 @@ compile time. This file covers only what is specific to `github-board`.
 | `server/image.ts`          | The daemon's image fetch: redirects by hand, the token only to `github.com`, a timeout and a size cap. |
 | `server/data-dir.ts`       | `$PASEO_HOME/plugin-data/github-board/`, and moving the settings file out of `plugins/`. |
 | `client/board.tsx`         | The screen: columns, cards, the detail panel, the repository filter, the send dialog, and the client cache. |
-| `client/org-board.tsx`     | The organisation board screen: the organisation list editor, the refresh, the error rows, and the columns. |
-| `client/org-board-model.ts` | The organisation board's screen model: which column each issue lands in. |
+| `client/org-board.tsx`     | The organisation board screen: the organisation list editor, the refresh, the error rows, the columns, and the cards — which open the personal board's detail panel and Send to chat dialog. |
+| `client/org-board-model.ts` | The organisation board's screen model: which column each issue lands in, and what a linked pull request's badge says. |
 | `client/screen.ts`         | The two screen ids, the sidebar id, and the card a screen param names on arrival. |
 | `client/sidebar-item.tsx`  | The sidebar header row.                                                     |
 | `client/settings-screen.tsx` | The Settings → Plugins frame around the same editor the gear button opens. |
@@ -78,6 +78,24 @@ never a name it could resolve, and 0.15 rejects it when the settings screen regi
 did not load there at all (#111). The `{ svg }` form and `<Icon icon>` are 0.13's. The mark is
 Primer Octicons' `mark-github-16`, padded to the size of the Lucide icons beside it;
 `client/github-mark.test.ts` runs it through the host's own `findSvgIconProblem`.
+
+## The organisation board's cards
+
+Each issue carries `linkedPullRequests`, from the issue's `closedByPullRequestsReferences` in the
+same search. GitHub's default for that field holds open and merged pull requests and leaves out one
+closed without merging; `toLinkedPullRequests` drops any other state too. A linked pull request
+never takes the issue off the organisation board — unlike the personal board's fold — it only
+becomes a badge: `PR #n 열림` in `statusSuccess`, `PR #n 머지됨` in `foregroundMuted`. Every
+other `BoardItem` has the empty list.
+
+A press opens `ItemDetailPanel` and Send to chat opens `SendDialog`, both exported from
+`client/board.tsx` and drawn with that board's `useStyles`, so the two boards cannot drift. The
+panel's width is the same `display.detailWidthFraction` the personal board reads and writes. The
+send template is the personal board's `issues` one, picked by `templateFor`; the personal board
+knows a card's project from `repositoryProjects`, which the organisation board does not have, so
+it asks `board.send-options` first and falls back to `byType.issues` when that finds no project —
+the dialog then shows the same refusal the personal board does. Nothing on the organisation board
+changes GitHub: there is no label menu, and the panel's Update branch never shows for an issue.
 
 ## Checking a `gh` query against reality
 

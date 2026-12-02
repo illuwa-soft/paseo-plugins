@@ -1,9 +1,22 @@
-import type { BoardItem } from "../shared/board";
+import type { BoardItem, LinkedPullRequest } from "../shared/board";
 import type { OrgBoardResult } from "../shared/org-board";
 import type { OrgBoardSettings } from "../shared/settings";
 
 /** The catch-all column every board ends with. */
 export const REST_COLUMN_NAME = "나머지 이슈";
+
+export interface LinkedPullRequestBadge {
+  text: string;
+  /** `open` is drawn in `statusSuccess`, `merged` in `foregroundMuted`. */
+  tone: "open" | "merged";
+}
+
+/** What a card's badge says about one pull request that closes its issue. */
+export function linkedPullRequestBadge(pr: LinkedPullRequest): LinkedPullRequestBadge {
+  return pr.state === "OPEN"
+    ? { text: `PR #${pr.number} 열림`, tone: "open" }
+    : { text: `PR #${pr.number} 머지됨`, tone: "merged" };
+}
 
 export interface OrgBoardColumnView {
   name: string;

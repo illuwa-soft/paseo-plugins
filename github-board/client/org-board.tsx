@@ -2,22 +2,48 @@
  * The organisation board: every open issue of the registered organisations.
  * This first cut has one column, the rest column, an inline editor that adds and
  * removes organisation logins, and a refresh; label columns, filters, the
- * status line, the client cache and the detail panel come in later releases.
+ * status line and the client cache come in later releases.
+ *
+ * A card opens the personal board's detail panel and its Send to chat dialog,
+ * the same components rather than copies, and nothing here changes GitHub.
  */
 import {
-  openExternalUrl,
   type PluginScreenProps,
   useRpc,
   useSettings,
 } from "@getpaseo/plugin/client";
+import { useToast } from "@getpaseo/plugin/client/react-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import {
+  ActivityIndicator,
+  Animated,
+  Easing,
+  Pressable,
+  ScrollView,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
 
-import type { BoardItem } from "../shared/board";
+import { type BoardItem, sendOptions } from "../shared/board";
 import { loadOrgBoard, normalizeOrgLogin, type OrgBoardResult } from "../shared/org-board";
-import { type OrgBoardSettings, orgBoardSettings } from "../shared/settings";
-import { isOpenableLink } from "./link";
-import { deriveOrgBoardView } from "./org-board-model";
+import {
+  displaySettings,
+  type OrgBoardSettings,
+  orgBoardSettings,
+  promptSettings,
+} from "../shared/settings";
+import {
+  DETAIL_CLOSE_MS,
+  DETAIL_OPEN_MS,
+  ItemDetailPanel,
+  type LaunchResult,
+  renderTemplate,
+  SendDialog,
+  templateFor,
+  useStyles,
+} from "./board";
+import { deriveOrgBoardView, linkedPullRequestBadge } from "./org-board-model";
 
 function useOrgStyles({ theme, layout }: PluginScreenProps) {
   return useMemo(() => {
@@ -85,7 +111,35 @@ function useOrgStyles({ theme, layout }: PluginScreenProps) {
         backgroundColor: colors.surface0,
         gap: 4,
       },
+      cardSelected: { borderColor: colors.accent },
       cardTitle: { color: colors.foreground, fontSize: 14 },
+      cardFooter: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        flexWrap: "wrap" as const,
+        gap: 6,
+      },
+      badge: {
+        fontSize: 11,
+        fontWeight: "600" as const,
+        overflow: "hidden" as const,
+        borderRadius: 8,
+        paddingHorizontal: 6,
+        paddingVertical: 1,
+        borderWidth: 1,
+      },
+      badgeOpen: { color: colors.statusSuccess, borderColor: colors.statusSuccess },
+      badgeMerged: { color: colors.foregroundMuted, borderColor: colors.border },
+      sendButton: {
+        marginLeft: "auto" as const,
+        paddingHorizontal: 8,
+        paddingVertical: 3,
+        borderRadius: 6,
+        borderWidth: 1,
+        borderColor: colors.border,
+      },
+      sendText: { color: colors.foreground, fontSize: 12 },
+      bodyFrame: { flex: 1 },
       empty: { color: colors.foregroundMuted, fontSize: 13, padding: pad },
     };
   }, [theme, layout.compact]);
@@ -93,21 +147,54 @@ function useOrgStyles({ theme, layout }: PluginScreenProps) {
 
 type Styles = ReturnType<typeof useOrgStyles>;
 
-function OrgCard({ item, styles }: { item: BoardItem; styles: Styles }) {
-  const open = useCallback(
-    function open() {
-      if (isOpenableLink(item.url)) void openExternalUrl(item.url);
-    },
-    [item.url],
-  );
+function OrgCard({
+  item,
+  styles,
+  selected,
+  onOpen,
+  onSend,
+}: {
+  item: BoardItem;
+  styles: Styles;
+  selected: boolean;
+  onOpen: (item: BoardItem) => void;
+  onSend: (item: BoardItem) => void;
+}) {
   return (
-    <Pressable style={styles.card} onPress={open} accessibilityRole="link">
+    <Pressable
+      style={[styles.card, selected ? styles.cardSelected : null]}
+      onPress={() => onOpen(item)}
+      accessibilityRole="button"
+      accessibilityLabel={`${item.repository} #${item.number} 상세 보기`}
+    >
       <Text style={styles.muted}>
         {item.repository} #{item.number}
         {item.author === null ? "" : ` · ${item.author}`}
       </Text>
       <Text style={styles.cardTitle}>{item.title}</Text>
       {item.labels.length > 0 ? <Text style={styles.muted}>{item.labels.join(" · ")}</Text> : null}
+      <View style={styles.cardFooter}>
+        {item.linkedPullRequests.map((pr) => {
+          const badge = linkedPullRequestBadge(pr);
+          return (
+            <Text
+              key={pr.url}
+              style={[styles.badge, badge.tone === "open" ? styles.badgeOpen : styles.badgeMerged]}
+            >
+              {badge.text}
+            </Text>
+          );
+        })}
+        <Pressable
+          style={styles.sendButton}
+          onPress={() => onSend(item)}
+          accessibilityRole="button"
+          accessibilityLabel="Send to chat"
+          hitSlop={4}
+        >
+          <Text style={styles.sendText}>Send to chat</Text>
+        </Pressable>
+      </View>
     </Pressable>
   );
 }
@@ -121,6 +208,109 @@ export function OrgBoard(props: PluginScreenProps) {
   const [draft, setDraft] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const requested = useRef(new Set<string>());
+
+  // The personal board's own styles, for the panel and the dialog it lends.
+  const boardStyles = useStyles(props);
+  const toast = useToast();
+  const display = useSettings(displaySettings);
+  const prompts = useSettings(promptSettings);
+  const findProject = useRpc(sendOptions);
+  /** Shared with the personal board: a width chosen on either opens both. */
+  const savedFraction = display.status === "ready" ? display.values.detailWidthFraction : null;
+  const promptValues = prompts.status === "ready" ? prompts.values : null;
+  /** The card the launch dialog is open on, with its prompt already rendered. */
+  const [sendTarget, setSendTarget] = useState<{ item: BoardItem; prompt: string } | null>(null);
+  /** The card the detail panel is open on; kept while the panel slides out. */
+  const [detailTarget, setDetailTarget] = useState<BoardItem | null>(null);
+  const [detailOpen, setDetailOpen] = useState(false);
+  const detailProgress = useRef(new Animated.Value(0)).current;
+  /** The body's width, for clamping the panel's drag. Null until laid out. */
+  const [bodyWidth, setBodyWidth] = useState<number | null>(null);
+
+  // The personal board's open and close, timed the same: the panel and its
+  // scrim run on one value, and only a finished close unmounts the panel.
+  useEffect(() => {
+    const animation = Animated.timing(detailProgress, {
+      toValue: detailOpen ? 1 : 0,
+      duration: detailOpen ? DETAIL_OPEN_MS : DETAIL_CLOSE_MS,
+      easing: detailOpen ? Easing.out(Easing.cubic) : Easing.in(Easing.cubic),
+      useNativeDriver: false,
+    });
+    animation.start(({ finished }) => {
+      if (finished && !detailOpen) setDetailTarget(null);
+    });
+    return () => animation.stop();
+  }, [detailOpen, detailProgress]);
+
+  const openDetails = useCallback((item: BoardItem) => {
+    setDetailTarget(item);
+    setDetailOpen(true);
+  }, []);
+
+  const closeDetails = useCallback(() => setDetailOpen(false), []);
+
+  /**
+   * Saved into the personal board's `display` document, once per drag. A
+   * failure is logged, as the personal board does: the width is on screen.
+   */
+  const commitWidth = useCallback(
+    (fraction: number) => {
+      if (display.status !== "ready") return;
+      void display
+        .save({ ...display.values, detailWidthFraction: fraction }, display.revision)
+        .then((saved) => {
+          if (!saved) console.warn("[github-board] could not save the panel width");
+        });
+    },
+    [display],
+  );
+
+  /**
+   * The personal board's `issues` template, picked by the same rule. That
+   * board knows each card's project from its own load; this one asks
+   * `board.send-options`, which finds it by the same git remotes. A card with
+   * no project opens on `byType.issues`, and the dialog then refuses it with
+   * the personal board's own error.
+   */
+  const openSendDialog = useCallback(
+    // Async function expression, not an async arrow — see the root AGENTS.md.
+    async function openSendDialog(item: BoardItem) {
+      let projectId: string | null = null;
+      try {
+        projectId = (await findProject({ repository: item.repository, url: item.url })).project.id;
+      } catch {
+        projectId = null;
+      }
+      const template =
+        promptValues === null ? item.url : templateFor(promptValues, "issues", projectId);
+      setSendTarget({ item, prompt: renderTemplate(template, item) });
+    },
+    [findProject, promptValues],
+  );
+
+  /** As the personal board lands a send: a toast, the card's tab, then the agent. */
+  const handleLaunched = useCallback(
+    (result: LaunchResult) => {
+      const url = sendTarget?.item.url ?? null;
+      setSendTarget(null);
+      const where =
+        result.hostLabel === null
+          ? result.projectName
+          : `${result.projectName} on ${result.hostLabel}`;
+      toast.show(`Created “${result.workspaceName}” in ${where}. Opening it…`, {
+        variant: "success",
+      });
+      if (url !== null) {
+        props.navigation?.openBrowser?.({
+          url,
+          workspaceId: result.workspaceId,
+          serverId: result.serverId,
+        });
+      }
+      props.navigation?.openAgent({ agentId: result.agentId, serverId: result.serverId });
+    },
+    [props.navigation, sendTarget, toast],
+  );
 
   const values: OrgBoardSettings | null = settings.status === "ready" ? settings.values : null;
   const logins = useMemo(() => (values === null ? [] : values.orgs.map((org) => org.login)), [values]);
@@ -226,6 +416,15 @@ export function OrgBoard(props: PluginScreenProps) {
     [values, results],
   );
 
+  /** The open card as the latest answer has it, or as pressed if it has left. */
+  const detailItem = useMemo(() => {
+    if (detailTarget === null) return null;
+    const hit = view?.columns
+      .flatMap((column) => column.items)
+      .find((item) => item.id === detailTarget.id);
+    return hit ?? detailTarget;
+  }, [view, detailTarget]);
+
   if (settings.status === "loading") {
     return (
       <View style={styles.screen}>
@@ -287,19 +486,73 @@ export function OrgBoard(props: PluginScreenProps) {
       {logins.length === 0 ? (
         <Text style={styles.empty}>조직을 추가하세요. 등록한 조직의 열린 이슈가 여기에 나옵니다.</Text>
       ) : (
-        <ScrollView horizontal={false} style={styles.body}>
-          {view.columns.map((column) => (
-            <View key={column.name} style={styles.column}>
-              <Text style={styles.columnTitle}>
-                {column.name} · {column.count}
-              </Text>
-              {column.items.map((item) => (
-                <OrgCard key={item.id} item={item} styles={styles} />
-              ))}
-            </View>
-          ))}
-        </ScrollView>
+        <View
+          style={styles.bodyFrame}
+          onLayout={(event) => setBodyWidth(event.nativeEvent.layout.width)}
+        >
+          <ScrollView horizontal={false} style={styles.body}>
+            {view.columns.map((column) => (
+              <View key={column.name} style={styles.column}>
+                <Text style={styles.columnTitle}>
+                  {column.name} · {column.count}
+                </Text>
+                {column.items.map((item) => (
+                  <OrgCard
+                    key={item.id}
+                    item={item}
+                    styles={styles}
+                    selected={detailItem?.id === item.id}
+                    onOpen={openDetails}
+                    onSend={(target) => void openSendDialog(target)}
+                  />
+                ))}
+              </View>
+            ))}
+          </ScrollView>
+          {detailItem !== null && !props.layout.compact ? (
+            <Animated.View style={[boardStyles.detailScrim, { opacity: detailProgress }]}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Close details"
+                style={boardStyles.menuScrim}
+                onPress={closeDetails}
+              />
+            </Animated.View>
+          ) : null}
+          {detailItem !== null ? (
+            <ItemDetailPanel
+              key={detailItem.id}
+              item={detailItem}
+              type="issues"
+              styles={boardStyles}
+              accentColor={props.theme.colors.accent}
+              foregroundColor={props.theme.colors.foreground}
+              bodyWidth={props.layout.compact ? null : bodyWidth}
+              widthFraction={savedFraction}
+              onWidthCommitted={commitWidth}
+              progress={detailProgress}
+              // Issues have no branch, so the panel never offers an update.
+              updating={false}
+              onClose={closeDetails}
+              onSend={(target) => void openSendDialog(target)}
+              onUpdateBranch={() => {}}
+            />
+          ) : null}
+        </View>
       )}
+      {sendTarget !== null ? (
+        <SendDialog
+          key={sendTarget.item.id}
+          item={sendTarget.item}
+          initialPrompt={sendTarget.prompt}
+          hostId={props.host.id}
+          hostLabel={props.host.label}
+          styles={boardStyles}
+          accentColor={props.theme.colors.accent}
+          onCancel={() => setSendTarget(null)}
+          onLaunched={handleLaunched}
+        />
+      ) : null}
     </View>
   );
 }

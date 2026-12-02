@@ -22,6 +22,18 @@ export const LinkedIssueSchema = z.object({
 });
 
 /**
+ * A pull request that will close an issue, as the issue's
+ * `closedByPullRequestsReferences` reports it. GitHub's default for that field
+ * already leaves out a pull request closed without merging, so the two states
+ * left are the two a card can say something about.
+ */
+export const LinkedPullRequestSchema = z.object({
+  number: z.number().int(),
+  url: z.string(),
+  state: z.enum(["OPEN", "MERGED"]),
+});
+
+/**
  * A pull request's checks, folded to the three counts a card shows: passed,
  * failed, and still running. Skipped and cancelled checks are counted nowhere —
  * they are neither a result nor a wait — which is the same fold Paseo's own
@@ -81,6 +93,11 @@ export const BoardItemSchema = z.object({
    * column, so one piece of work occupies one card.
    */
   linkedIssues: z.array(LinkedIssueSchema),
+  /**
+   * Issues on the organisation board only, empty everywhere else. The issue
+   * stays on the board either way; these only become badges on its card.
+   */
+  linkedPullRequests: z.array(LinkedPullRequestSchema),
   /**
    * Open pull requests only. Null wherever the board shows no pills at all: an
    * item that is not a pull request, a draft — whose CI is not yet anyone's
@@ -175,6 +192,7 @@ export type ProjectRef = z.output<typeof ProjectRefSchema>;
 export type PromptSet = z.output<typeof PromptSetSchema>;
 export type PromptSettings = z.output<typeof PromptSettingsSchema>;
 export type LinkedIssue = z.output<typeof LinkedIssueSchema>;
+export type LinkedPullRequest = z.output<typeof LinkedPullRequestSchema>;
 export type RepositoryLabel = z.output<typeof RepositoryLabelSchema>;
 export type CheckSummary = z.output<typeof CheckSummarySchema>;
 export type BranchStatus = z.output<typeof BranchStatusSchema>;

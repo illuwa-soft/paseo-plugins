@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-import type { BoardItem } from "../shared/board";
+import type { BoardItem, LinkedPullRequest } from "../shared/board";
 import { normalizeOrgLogin, type OrgBoardResult } from "../shared/org-board";
 import { type GhSearchNode, toItem } from "./board";
 
@@ -14,6 +14,9 @@ const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 export const SEARCH_RESULT_LIMIT = 1000;
 
 const PAGE_SIZE = 100;
+
+/** Pull requests asked of each issue; a card has room for a few badges at most. */
+const LINKED_PULL_REQUESTS = 10;
 
 /** How long an `ok` answer is reused before `org-board.load` asks GitHub again. */
 export const ORG_BOARD_TTL_MS = 5 * 60 * 1000;
@@ -39,6 +42,9 @@ export const ORG_ISSUES_QUERY = `query($org: String!, $q: String!, $cursor: Stri
         comments { totalCount }
         labels(first: 50) { nodes { name } }
         repository { nameWithOwner }
+        closedByPullRequestsReferences(first: ${LINKED_PULL_REQUESTS}) {
+          nodes { number url state }
+        }
       }
     }
   }
@@ -83,6 +89,23 @@ function readPage(raw: string): SearchPage {
 }
 
 /**
+ * The badges for one issue node. GitHub's default already leaves out a pull
+ * request closed without merging; anything that is still not `OPEN` or
+ * `MERGED` is dropped here rather than drawn as a state the card cannot name.
+ */
+export function toLinkedPullRequests(node: unknown): LinkedPullRequest[] {
+  const nodes = (node as { closedByPullRequestsReferences?: { nodes?: unknown } })
+    .closedByPullRequestsReferences?.nodes;
+  if (!Array.isArray(nodes)) return [];
+  return nodes.flatMap((entry): LinkedPullRequest[] => {
+    const { number, url, state } = (entry ?? {}) as Record<string, unknown>;
+    if (typeof number !== "number" || typeof url !== "string") return [];
+    if (state !== "OPEN" && state !== "MERGED") return [];
+    return [{ number, url, state }];
+  });
+}
+
+/**
  * Folds the raw `gh api graphql` answers for one organisation, in page order,
  * into its result. The first page's `issueCount` is the one judged against:
  * later pages may count an issue opened meanwhile, which is not a gap.
@@ -100,7 +123,10 @@ export function toOrgBoardResult(pages: readonly string[], fetchedAt: number): O
       const id = (node as { id?: unknown }).id;
       if (typeof id !== "string" || seen.has(id)) continue;
       seen.add(id);
-      items.push(toItem(node as GhSearchNode, null));
+      items.push({
+        ...toItem(node as GhSearchNode, null),
+        linkedPullRequests: toLinkedPullRequests(node),
+      });
     }
   }
   const received = items.length;
