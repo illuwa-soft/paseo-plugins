@@ -89,9 +89,9 @@ export const promptSettings = defineSettings({
  * and writes it; `org-board.load` is told which organisation to fetch.
  *
  * `orgs` is ordered, and that order will be the "all organisations" view's
- * column order. `columnLabels` and `hiddenRepositories` are part of the
- * document from version 1 so that later releases add behaviour, not fields;
- * nothing writes them yet.
+ * column order. `columnLabels` is written by the board's column label editor.
+ * `hiddenRepositories` is part of the document from version 1 so that a later
+ * release adds behaviour, not a field; nothing writes it yet.
  */
 export const orgBoardSettings = defineSettings({
   id: "org-board",

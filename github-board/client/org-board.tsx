@@ -1,8 +1,9 @@
 /**
  * The organisation board: every open issue of the registered organisations.
- * This first cut has one column, the rest column, an inline editor that adds and
- * removes organisation logins, and a refresh; label columns, filters, the
- * status line, the client cache and the detail panel come in later releases.
+ * It has a column per configured label and the rest column, an inline editor
+ * that adds and removes organisation logins, a column label editor behind the
+ * gear, and a refresh; filters, the status line, the client cache and the
+ * detail panel come in later releases.
  */
 import {
   openExternalUrl,
@@ -18,6 +19,7 @@ import { loadOrgBoard, normalizeOrgLogin, type OrgBoardResult } from "../shared/
 import { type OrgBoardSettings, orgBoardSettings } from "../shared/settings";
 import { isOpenableLink } from "./link";
 import { deriveOrgBoardView } from "./org-board-model";
+import { OrgLabelEditor } from "./org-label-editor";
 
 function useOrgStyles({ theme, layout }: PluginScreenProps) {
   return useMemo(() => {
@@ -68,6 +70,7 @@ function useOrgStyles({ theme, layout }: PluginScreenProps) {
       muted: { color: colors.foregroundMuted, fontSize: 12 },
       error: { color: colors.statusDanger, fontSize: 13, paddingHorizontal: pad, paddingTop: 8 },
       body: { flex: 1, padding: pad },
+      columns: { gap: 10 },
       column: {
         flex: 1,
         minWidth: 260,
@@ -120,6 +123,7 @@ export function OrgBoard(props: PluginScreenProps) {
   const [loading, setLoading] = useState<ReadonlySet<string>>(new Set());
   const [draft, setDraft] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
   const requested = useRef(new Set<string>());
 
   const values: OrgBoardSettings | null = settings.status === "ready" ? settings.values : null;
@@ -201,6 +205,19 @@ export function OrgBoard(props: PluginScreenProps) {
     [draft, values, save],
   );
 
+  // The view is derived from the settings on every render, so a saved change
+  // re-splits the columns at once, with no fetch.
+  const setColumnLabels = useCallback(
+    async function setColumnLabels(login: string, columnLabels: string[]): Promise<boolean> {
+      if (values === null) return false;
+      return save({
+        ...values,
+        orgs: values.orgs.map((org) => (org.login === login ? { ...org, columnLabels } : org)),
+      });
+    },
+    [values, save],
+  );
+
   const removeOrg = useCallback(
     async function removeOrg(login: string) {
       if (values === null) return;
@@ -274,6 +291,13 @@ export function OrgBoard(props: PluginScreenProps) {
         </Pressable>
         <View style={styles.spacer} />
         {loading.size > 0 ? <ActivityIndicator size="small" /> : null}
+        <Pressable
+          style={styles.button}
+          onPress={() => setEditing((open) => !open)}
+          accessibilityLabel="칸 라벨 설정"
+        >
+          <Text style={styles.buttonText}>⚙</Text>
+        </Pressable>
         <Pressable style={styles.button} onPress={refresh} accessibilityLabel="새로고침">
           <Text style={styles.buttonText}>↻</Text>
         </Pressable>
@@ -287,9 +311,17 @@ export function OrgBoard(props: PluginScreenProps) {
       {logins.length === 0 ? (
         <Text style={styles.empty}>조직을 추가하세요. 등록한 조직의 열린 이슈가 여기에 나옵니다.</Text>
       ) : (
-        <ScrollView horizontal={false} style={styles.body}>
-          {view.columns.map((column) => (
-            <View key={column.name} style={styles.column}>
+        <ScrollView horizontal={false} style={styles.body} contentContainerStyle={styles.columns}>
+          {editing && values !== null ? (
+            <OrgLabelEditor
+              settings={values}
+              results={results}
+              theme={props.theme}
+              onChange={setColumnLabels}
+            />
+          ) : null}
+          {view.columns.map((column, index) => (
+            <View key={`${index}:${column.name}`} style={styles.column}>
               <Text style={styles.columnTitle}>
                 {column.name} · {column.count}
               </Text>
