@@ -77,3 +77,15 @@ SDK 타입 가드와 host-imports 테스트는 해당 typecheck·테스트에 �
 
 [테스트 후속](https://github.com/illuwa-soft/paseo-plugins/issues/22)이 닫히면 기존 브랜치에 최신 `main`을 반영하고 전체 검사 및 영향받은 실행 검증을 다시 수행한다.
 그 결과가 통과하면 기존 PR을 ready로 바꾸고 `ready-for-agent`를 붙여 리뷰에 넘긴다.
+
+## 재개 검증 — 2026-12-03
+
+[후속 22](https://github.com/illuwa-soft/paseo-plugins/issues/22)가 닫힌 뒤 최신 `main`(`3113fd5`)을 병합했다(`6a08bcf`).
+충돌은 `.github/workflows/checks.yml`의 matrix 주석 한 곳이었고, main의 `browser-only` 목록에 이 브랜치의 디렉터리 경로 주석을 합쳤다.
+병합은 `github-board/`를 바꾸지 않았으므로 앞의 격리 실행·브라우저 증거를 그대로 쓴다.
+
+- 네 저장소 스크립트(consistency·changelog-bump·Lucide·주석 언어)를 7개 플러그인에 실행했고 모두 통과했다.
+- 7개 플러그인 `npm ci`·typecheck가 통과했다.
+- 테스트: skills 112, github-board 122, launchd-jobs 67, herald 134, model-pricing 102, firstmate 298, browser-only 10. 모두 통과했고 실패는 0건이다.
+- `git diff --check origin/main HEAD`와 `github-board`의 `npm pack --dry-run`이 통과했다.
+- CI는 근거로 쓰지 않았다([#6 결정 8](https://github.com/illuwa-soft/paseo-plugins/issues/6#issuecomment-7152536096)).
