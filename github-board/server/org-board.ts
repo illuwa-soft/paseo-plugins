@@ -115,13 +115,21 @@ function field(error: unknown, key: "code" | "stdout" | "stderr"): unknown {
     : undefined;
 }
 
-function hasNotFound(stdout: unknown): boolean {
+/**
+ * Whether gh's `errors[]` says the organisation itself is missing. Only a
+ * `NOT_FOUND` on the `organization` lookup counts: one anywhere else in the
+ * document is some other failure and is passed through as such.
+ */
+function hasMissingOrganisation(stdout: unknown): boolean {
   if (typeof stdout !== "string" || stdout.trim() === "") return false;
   try {
     const errors = (JSON.parse(stdout) as { errors?: unknown }).errors;
     return (
       Array.isArray(errors) &&
-      errors.some((entry) => (entry as { type?: unknown } | null)?.type === "NOT_FOUND")
+      errors.some((entry) => {
+        const { type, path } = (entry ?? {}) as { type?: unknown; path?: unknown };
+        return type === "NOT_FOUND" && Array.isArray(path) && path[0] === "organization";
+      })
     );
   } catch {
     return false;
@@ -138,7 +146,7 @@ export function describeOrgFailure(org: string, error: unknown): string {
   if (field(error, "code") === "ENOENT") {
     return "GitHub CLI(gh)가 설치되어 있지 않거나 데몬의 PATH에 없습니다.";
   }
-  if (hasNotFound(field(error, "stdout"))) {
+  if (hasMissingOrganisation(field(error, "stdout"))) {
     return `조직 '${org}'을(를) 찾을 수 없거나 접근 권한이 없습니다.`;
   }
   const stderr = String(field(error, "stderr") ?? "").trim();

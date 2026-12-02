@@ -171,6 +171,18 @@ describe("describeOrgFailure", () => {
     expect(describeOrgFailure("org-a", error)).toContain("설치");
   });
 
+  it("does not call a NOT_FOUND outside the organisation lookup a missing organisation", () => {
+    const error = Object.assign(new Error("Command failed"), {
+      code: 1,
+      stdout: JSON.stringify({
+        data: { organization: { id: "O_kgDOAAAAAA" }, search: null },
+        errors: [{ type: "NOT_FOUND", path: ["search"], message: "Not found." }],
+      }),
+      stderr: "gh: Not found.",
+    });
+    expect(describeOrgFailure("org-a", error)).toBe("gh: Not found.");
+  });
+
   it("passes any other failure through as gh said it", () => {
     const error = Object.assign(new Error("Command failed"), {
       code: 1,

@@ -12,18 +12,22 @@ compile time. This file covers only what is specific to `github-board`.
 
 | File                       | What it owns                                                                |
 | -------------------------- | --------------------------------------------------------------------------- |
-| `index.client.tsx`         | Client wiring — the screen, the sidebar row, the settings screen, two Command Center items, the timeline renderer. |
-| `index.server.ts`          | Server wiring — every RPC contract and the two settings documents.          |
+| `index.client.tsx`         | Client wiring — the two screens, the sidebar row, the settings screen, two Command Center items, the timeline renderer. |
+| `index.server.ts`          | Server wiring — every RPC contract and the three settings documents.        |
 | `shared/board.ts`          | The zod contracts, and the `BoardItem` shape both halves agree on.          |
-| `shared/settings.ts`       | The two host-stored settings documents, the default prompts, and `normalizePrompts`. |
+| `shared/settings.ts`       | The three host-stored settings documents, the default prompts, and `normalizePrompts`. |
+| `shared/org-board.ts`      | The `org-board.load` contract, `OrgBoardResult`, and `normalizeOrgLogin`.   |
 | `shared/image-host.ts`     | Which image URLs the daemon fetches for the app, and which get the token; used by both halves. |
 | `shared/timeline.ts`       | The `kind`/`version` keying the timeline row; a *runtime* import on both sides. |
 | `shared/launch.ts`         | A card's repository id and its workspace title, for both launch paths; a *runtime* import on both sides. |
-| `server/board.ts`          | Every `gh` subprocess, the daemon's own settings file, and the server-side board cache. |
+| `server/board.ts`          | Every `gh` subprocess of the personal board, the daemon's own settings file, and the server-side board cache. |
+| `server/org-board.ts`      | The organisation board's `gh` search, its failure sentences, and its per-organisation cache. |
 | `server/image.ts`          | The daemon's image fetch: redirects by hand, the token only to `github.com`, a timeout and a size cap. |
 | `server/data-dir.ts`       | `$PASEO_HOME/plugin-data/github-board/`, and moving the settings file out of `plugins/`. |
 | `client/board.tsx`         | The screen: columns, cards, the detail panel, the repository filter, the send dialog, and the client cache. |
-| `client/screen.ts`         | The screen and sidebar id, and the card a screen param names on arrival. |
+| `client/org-board.tsx`     | The organisation board screen: the organisation list editor, the refresh, the error rows, and the columns. |
+| `client/org-board-model.ts` | The organisation board's screen model: which column each issue lands in. |
+| `client/screen.ts`         | The two screen ids, the sidebar id, and the card a screen param names on arrival. |
 | `client/sidebar-item.tsx`  | The sidebar header row.                                                     |
 | `client/settings-screen.tsx` | The Settings → Plugins frame around the same editor the gear button opens. |
 | `client/markdown.tsx`      | The renderer for an item's Markdown body; only the detail panel uses it.    |
