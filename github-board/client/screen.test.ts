@@ -44,10 +44,10 @@ describe("board screen params", () => {
 
 const CLIENT_DIR = dirname(fileURLToPath(import.meta.url));
 
-/** Every module the screen reaches through relative imports, the screen included. */
+/** Every module the screens reach through relative imports, the screens included. */
 function screenModules(): Map<string, string> {
   const modules = new Map<string, string>();
-  const pending = [join(CLIENT_DIR, "board.tsx")];
+  const pending = [join(CLIENT_DIR, "board.tsx"), join(CLIENT_DIR, "org-board.tsx")];
   while (pending.length > 0) {
     const file = pending.pop();
     if (file === undefined || modules.has(file)) continue;
@@ -67,7 +67,7 @@ function code(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
 }
 
-describe("the board screen", () => {
+describe("the board screens", () => {
   /**
    * `openScreen` is a `router.push` onto a route with no `getId`, so a call
    * from inside the screen — even to the board already showing — mounts

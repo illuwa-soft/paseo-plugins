@@ -12,6 +12,14 @@ export const BOARD_SCREEN_ID = "board";
 export const BOARD_TITLE = "GitHub (illuwa)";
 
 /**
+ * The organisation board's screen. It has no sidebar item yet; it is opened
+ * by id, `/plugin/illuwa-github-board/screen/org-board`, until the release that
+ * adds its sidebar entry.
+ */
+export const ORG_BOARD_SCREEN_ID = "org-board";
+export const ORG_BOARD_TITLE = "조직 이슈";
+
+/**
  * The screen param naming the card to open on arrival, as `owner/name#number`.
  * It is read once, when the screen mounts: every `openScreen` mounts a new
  * instance — the host's stack pushes a route per call, even to the screen

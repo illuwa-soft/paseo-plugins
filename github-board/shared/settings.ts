@@ -85,6 +85,37 @@ export const promptSettings = defineSettings({
 });
 
 /**
+ * The organisation board's setup, for this daemon's clients. Only the app reads
+ * and writes it; `org-board.load` is told which organisation to fetch.
+ *
+ * `orgs` is ordered, and that order will be the "all organisations" view's
+ * column order. `columnLabels` and `hiddenRepositories` are part of the
+ * document from version 1 so that later releases add behaviour, not fields;
+ * nothing writes them yet.
+ */
+export const orgBoardSettings = defineSettings({
+  id: "org-board",
+  scope: "host",
+  version: 1,
+  schema: z.object({
+    orgs: z
+      .array(
+        z.object({
+          /** Normalised with `normalizeOrgLogin`: no `@`, lower case. */
+          login: z.string(),
+          /** As typed; the order is the column priority. */
+          columnLabels: z.array(z.string()).default([]),
+        }),
+      )
+      .default([]),
+    /** `org/repo`, lower case. */
+    hiddenRepositories: z.array(z.string()).default([]),
+  }),
+});
+
+export type OrgBoardSettings = z.output<typeof orgBoardSettings.schema>;
+
+/**
  * Blank means "inherit", at both levels: a missing or empty `byType` entry
  * becomes the built-in default, and a missing or empty override is dropped so
  * the card falls back to `byType`. That is what makes clearing a field the way
