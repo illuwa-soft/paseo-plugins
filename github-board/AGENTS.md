@@ -25,8 +25,9 @@ compile time. This file covers only what is specific to `github-board`.
 | `server/image.ts`          | The daemon's image fetch: redirects by hand, the token only to `github.com`, a timeout and a size cap. |
 | `server/data-dir.ts`       | `$PASEO_HOME/plugin-data/github-board/`, and moving the settings file out of `plugins/`. |
 | `client/board.tsx`         | The screen: columns, cards, the detail panel, the repository filter, the send dialog, and the client cache. |
-| `client/org-board.tsx`     | The organisation board screen: the organisation list editor, the refresh, the error rows, and the columns. |
-| `client/org-board-model.ts` | The organisation board's screen model: which column each issue lands in. |
+| `client/org-board.tsx`     | The organisation board screen: the organisation list editor, the gear that opens the column label editor, the refresh, the error rows, and the columns. |
+| `client/org-board-model.ts` | The organisation board's screen model: which column each issue lands in (first configured label, case-insensitive, else the rest column), and the column label edits and suggestions. |
+| `client/org-label-editor.tsx` | The column label editor behind the organisation board's gear: suggestion chips, typed labels, ↑↓ and ✕. |
 | `client/screen.ts`         | The two screen ids, the sidebar id, and the card a screen param names on arrival. |
 | `client/sidebar-item.tsx`  | The sidebar header row.                                                     |
 | `client/settings-screen.tsx` | The Settings → Plugins frame around the same editor the gear button opens. |
