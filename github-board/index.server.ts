@@ -33,7 +33,9 @@ import {
   updateBranch,
 } from "./shared/board";
 import { migrateLegacyData } from "./server/data-dir";
-import { displaySettings, promptSettings } from "./shared/settings";
+import { loadOrgBoardHandler } from "./server/org-board";
+import { loadOrgBoard } from "./shared/org-board";
+import { displaySettings, orgBoardSettings, promptSettings } from "./shared/settings";
 
 export default function contribute(server: PluginServerContext) {
   migrateLegacyData(["settings.json"]);
@@ -51,11 +53,13 @@ export default function contribute(server: PluginServerContext) {
   server.handle(listLabels, listLabelsHandler);
   server.handle(toggleLabel, toggleLabelHandler);
   server.handle(updateBranch, updateBranchHandler);
+  server.handle(loadOrgBoard, loadOrgBoardHandler);
 
   // Storage lives on the host; registering the definitions is what makes the
   // client's `useSettings` reads and writes valid for this installation.
   server.registerSettings(displaySettings);
   server.registerSettings(promptSettings);
+  server.registerSettings(orgBoardSettings);
 
   // Every handler awaits its own gh subprocess, so there is nothing to release.
   return () => {};

@@ -2,7 +2,8 @@ import type { PluginClientContext } from "@getpaseo/plugin/client";
 
 import { GitHubBoard } from "./client/board";
 import { GITHUB_MARK } from "./client/github-mark";
-import { BOARD_SCREEN_ID, BOARD_TITLE } from "./client/screen";
+import { OrgBoard } from "./client/org-board";
+import { BOARD_SCREEN_ID, BOARD_TITLE, ORG_BOARD_SCREEN_ID, ORG_BOARD_TITLE } from "./client/screen";
 import { BoardSettingsScreen } from "./client/settings-screen";
 import { BoardSidebarItem } from "./client/sidebar-item";
 import { BoardTimelineCard } from "./client/timeline";
@@ -13,6 +14,7 @@ export default function contribute(client: PluginClientContext) {
   // A static title: the screen's params are only what it was opened with, so a
   // title naming the open card would go stale at the first press.
   client.addScreen({ id: BOARD_SCREEN_ID, title: BOARD_TITLE, Component: GitHubBoard });
+  client.addScreen({ id: ORG_BOARD_SCREEN_ID, title: ORG_BOARD_TITLE, Component: OrgBoard });
   /**
    * Renders the rows `sendToChatHandler` appends. The `kind`/`version` pair has
    * to match what the daemon wrote, which is why both sides import it from
