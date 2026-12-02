@@ -118,7 +118,7 @@ const PLACEHOLDERS = ["{url}", "{title}", "{number}", "{repository}"] as const;
  * drop an override. A card whose repository reaches no project has no override
  * to find, which is fine: it cannot be sent anywhere either.
  */
-function templateFor(
+export function templateFor(
   prompts: PromptSettings,
   type: ColumnId,
   projectId: string | null,
@@ -132,7 +132,7 @@ function templateFor(
  * standing rather than blanked, so a typo shows up in the paste instead of
  * silently swallowing part of the prompt.
  */
-function renderTemplate(template: string, item: BoardItem): string {
+export function renderTemplate(template: string, item: BoardItem): string {
   return template.replace(/\{(url|title|number|repository)\}/g, (_match, key: string) => {
     if (key === "url") return item.url;
     if (key === "title") return item.title;
@@ -221,8 +221,8 @@ const BOARD_MIN_WIDTH = 260;
  * can never be out of step. Opening is a touch slower than closing: arriving
  * content deserves a beat, a dismissal should just be gone.
  */
-const DETAIL_OPEN_MS = 220;
-const DETAIL_CLOSE_MS = 160;
+export const DETAIL_OPEN_MS = 220;
+export const DETAIL_CLOSE_MS = 160;
 /** Before the panel has been laid out, it slides from this far right at least. */
 const DETAIL_OFFSCREEN_FALLBACK = 800;
 
@@ -1216,7 +1216,7 @@ export function useStyles({ theme, layout }: PluginSurfaceProps) {
   }, [theme, layout.compact]);
 }
 
-type Styles = ReturnType<typeof useStyles>;
+export type Styles = ReturnType<typeof useStyles>;
 
 /**
  * Repository filter. The selection is held as the set of *hidden* repositories
@@ -2289,7 +2289,7 @@ interface SendProject {
   supportsWorktree: boolean;
 }
 
-interface LaunchResult {
+export interface LaunchResult {
   workspaceId: string;
   workspaceName: string;
   projectName: string;
@@ -2413,7 +2413,7 @@ async function launchOnHost(
  * `getPaseoClient`, from the app, because this plugin's RPCs only ever reach the
  * board's daemon. The board itself stays that daemon's `gh` either way.
  */
-function SendDialog({
+export function SendDialog({
   item,
   initialPrompt,
   hostId,
@@ -3295,7 +3295,7 @@ function absoluteDate(iso: string): string {
  * Keyed by the caller on the item's id, so opening a second card never shows
  * the first one's body while the second loads.
  */
-function ItemDetailPanel({
+export function ItemDetailPanel({
   item,
   type,
   styles,

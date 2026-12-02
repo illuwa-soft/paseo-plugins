@@ -103,6 +103,45 @@ describe("toOrgBoardResult", () => {
     expect(result.issueCount).toBe(1_234);
   });
 
+  it("keeps an issue with open and merged pull requests and only attaches them", () => {
+    const linked = {
+      ...issue("I_1", 1, ["ready-for-agent"]),
+      closedByPullRequestsReferences: {
+        nodes: [
+          { number: 7, url: "https://github.com/org-a/repo-1/pull/7", state: "OPEN" },
+          { number: 5, url: "https://github.com/org-a/repo-1/pull/5", state: "MERGED" },
+        ],
+      },
+    };
+    const plain = { ...issue("I_2", 2), closedByPullRequestsReferences: { nodes: [] } };
+    const result = toOrgBoardResult([page(2, [linked, plain], null)], 0);
+    expect(result.status).toBe("ok");
+    expect(result.received).toBe(2);
+    expect(result.items.map((item) => item.number)).toEqual([1, 2]);
+    expect(result.items[0]).toMatchObject({
+      id: "I_1",
+      labels: ["ready-for-agent"],
+      linkedIssues: [],
+      linkedPullRequests: [
+        { number: 7, url: "https://github.com/org-a/repo-1/pull/7", state: "OPEN" },
+        { number: 5, url: "https://github.com/org-a/repo-1/pull/5", state: "MERGED" },
+      ],
+    });
+    expect(result.items[1]?.linkedPullRequests).toEqual([]);
+  });
+
+  it("draws no badge for a pull request state it cannot name", () => {
+    const linked = {
+      ...issue("I_1", 1),
+      closedByPullRequestsReferences: {
+        nodes: [{ number: 9, url: "https://github.com/org-a/repo-1/pull/9", state: "CLOSED" }],
+      },
+    };
+    const result = toOrgBoardResult([page(1, [linked], null)], 0);
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0]?.linkedPullRequests).toEqual([]);
+  });
+
   it("skips hits the Issue fragment did not match", () => {
     const result = toOrgBoardResult([page(1, [{}, issue("I_1", 1)], null)], 0);
     expect(result.items.map((item) => item.id)).toEqual(["I_1"]);
