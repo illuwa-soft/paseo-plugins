@@ -40,8 +40,25 @@ if (args[0] === "api" && args[1] === "user") {
 } else if (args[0] === "pr" && args[1] === "view") {
   const pull = fixture.prs[args[2]];
   if (!pull || pull.error) { process.stderr.write("GraphQL: " + (pull ? pull.error : "not found") + "\\n"); process.exit(1); }
-  setTimeout(() => process.stdout.write(JSON.stringify(pull)), pull.delayMs || 0);
+  const reply = () => process.stdout.write(JSON.stringify(pull));
+  const clock = process.env.FAKE_CLOCK;
+  if (clock) {
+    // The lookup's time passes on the script's clock (see CLOCK), before the answer reaches it. Staged and
+    // renamed, so a lookup running beside this one never reads a half-written clock.
+    const staged = clock + "." + process.pid;
+    fs.writeFileSync(staged, String(Number(fs.readFileSync(clock, "utf8")) + (pull.delayMs || 0)));
+    fs.renameSync(staged, clock);
+    reply();
+  } else setTimeout(reply, pull.delayMs || 0);
 } else { process.exit(2); }
+`;
+
+/**
+ * Loaded into the script with NODE_OPTIONS: its Date.now() reads $FAKE_CLOCK, so the only time that passes
+ * for it is what the stand-in's lookups add. Starting node or gh under a loaded machine costs it nothing.
+ */
+const CLOCK = `const fs = require("node:fs");
+Date.now = () => Number(fs.readFileSync(process.env.FAKE_CLOCK, "utf8"));
 `;
 
 interface Pull {
@@ -51,7 +68,7 @@ interface Pull {
   comments?: Array<{ id: string; author: { login: string }; body: string }>;
   statusCheckRollup?: Array<Record<string, string>>;
   error?: string;
-  /** How long the stand-in takes to answer. */
+  /** How long the stand-in takes to answer: real time, or the script's clock once `fakeClock` is on. */
   delayMs?: number;
 }
 
@@ -123,7 +140,16 @@ async function setup() {
     });
   }
 
-  return { answer, run, log, state, home, noGh };
+  /** The env that puts the script on a clock of its own, starting at the real time. */
+  async function fakeClock(): Promise<NodeJS.ProcessEnv> {
+    const preload = join(root, "clock.cjs");
+    const clock = join(root, "clock");
+    await writeFile(preload, CLOCK, "utf8");
+    await writeFile(clock, String(Date.now()), "utf8");
+    return { FAKE_CLOCK: clock, NODE_OPTIONS: `--require "${preload}"` };
+  }
+
+  return { answer, run, log, state, home, noGh, fakeClock };
 }
 
 describe("pr-watch", () => {
@@ -203,11 +229,13 @@ describe("pr-watch", () => {
   });
 
   it("stays inside its time budget on a slow backlog, and reaches what it skipped on the next run", async () => {
-    const { answer, run, state, home } = await setup();
+    const { answer, run, state, home, fakeClock } = await setup();
     const urls = [1, 2, 3, 4, 5, 6].map((n) => `https://github.com/someone/lib/pull/${n}`);
     await writeFile(join(home, "data", "backlog.md"), `## In flight\n${urls.map((url) => `- [ ] x ${url}`).join("\n")}\n`, "utf8");
     await answer(Object.fromEntries(urls.map((url) => [url, pull({ delayMs: 800 })])));
-    const budget = { FIRSTMATE_PR_WATCH_BUDGET_MS: "400" };
+    // On its own clock, the script spends no budget starting up, however slow the machine is, and every
+    // lookup outlasts the budget: the first four start, and none after them does.
+    const budget = { ...(await fakeClock()), FIRSTMATE_PR_WATCH_BUDGET_MS: "400" };
     const saved = async () => JSON.parse(await readFile(join(state, "prs.json"), "utf8")).prs as Record<string, { seen?: boolean }>;
 
     const first = await run(undefined, budget);
