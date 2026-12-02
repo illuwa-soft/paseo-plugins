@@ -10,6 +10,7 @@ Plugins for [Paseo](https://paseo.sh). One folder per plugin, each self-containe
 | [`herald/`](herald) | `herald` | A sidebar panel of every agent waiting on you — a question, a permission, a finished turn — each with a one-sentence summary a helper agent wrote, and the Paseo app speaks that sentence when it happens. |
 | [`model-pricing/`](model-pricing) | `model-pricing` | One sidebar table of what every model costs, across Anthropic, OpenAI, Fireworks AI, Ollama Cloud and OpenRouter, with the context window and capabilities beside each price. |
 | [`firstmate/`](firstmate) | `firstmate` | Talk to one first mate agent and it runs a crew of worker agents, each in its own git worktree, with a sidebar board of the crew beside the conversation. A Paseo-native take on [firstmate](https://github.com/kunchenguid/firstmate). |
+| [`browser-only/`](browser-only) | `paseo-browser-only` | 이 포크 전용. 모든 Paseo agent에 Paseo 브라우저를 먼저 쓰라는 지침을 넣고, Claude Code·Codex에는 브라우저 차단 훅을 켭니다. npm에 배포하지 않습니다. |
 
 ## Install
 

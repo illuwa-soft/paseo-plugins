@@ -1,0 +1,9 @@
+{
+  "id": "paseo-browser-only",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.17.3"
+  },
+  "name": "Paseo browser only",
+  "description": "Tells every Paseo agent to use the Paseo browser, and turns on the browser guard for Claude Code and Codex"
+}

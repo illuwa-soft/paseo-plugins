@@ -1,0 +1,27 @@
+{
+  "name": "paseo-browser-only",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Paseo plugin: tells every Paseo agent to use the Paseo browser, and switches on the browser guard for Claude Code and Codex",
+  "license": "MIT",
+  "type": "module",
+  "files": [
+    "paseo-plugin.json",
+    "index.server.ts",
+    "server/",
+    "CHANGELOG.md",
+    "!**/*.test.ts"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --passWithNoTests"
+  },
+  "devDependencies": {
+    "@getpaseo/client": "0.17.3",
+    "@getpaseo/plugin": "0.17.3",
+    "@getpaseo/protocol": "0.17.3",
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.0"
+  }
+}
