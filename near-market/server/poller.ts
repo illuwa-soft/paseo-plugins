@@ -45,12 +45,13 @@ export function startPoller(server: PluginServerContext) {
       status.phase = "polling";
     } catch (error) {
       failures += 1;
+      const previousPhase = status.phase;
       status.phase = error instanceof VaultLocked ? "vault-locked" : error instanceof ModelUnavailable ? "model-unavailable" : "poll-failed";
       delay = Math.max(delay, Math.min(3_600_000, 30_000 * 2 ** Math.min(failures - 1, 7)), error instanceof MarketError ? error.retryAfterMs : 0);
-      if (error instanceof ModelUnavailable && failures === 1) {
+      if (error instanceof ModelUnavailable && previousPhase !== "model-unavailable") {
         await server.notifications.send({ title: "NEAR Market", body: "Provider 기본 모델을 확인할 수 없습니다. 모델 설정과 Provider 연결을 확인해 주세요. 에이전트는 생성하지 않았습니다.", key: "model-unavailable", open: { type: "screen", screenId: "market" } }).catch(() => {});
       }
-      if (error instanceof VaultLocked && failures === 1) {
+      if (error instanceof VaultLocked && previousPhase !== "vault-locked") {
         await server.notifications.send({ title: "NEAR Market", body: "Bitwarden이 잠겨 있습니다. 호스트에서 rbw unlock 후 다음 polling을 기다려 주세요.", key: "vault-locked", open: { type: "screen", screenId: "market" } }).catch(() => {});
       }
     } finally {
