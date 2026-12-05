@@ -1,9 +1,9 @@
 import { execFile, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, open, readdir, readFile, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import {
   describeCron,
@@ -16,6 +16,7 @@ import {
   type CalendarEntry,
 } from "../shared/cron";
 import type { Job, JobSpec, RunRecord, Schedule } from "../shared/jobs";
+import { RUNNER_SCRIPT } from "./runner";
 import { dataPath, legacyPluginDir, migrateLegacyData, pluginDir } from "./data-dir";
 
 /**
@@ -35,7 +36,7 @@ import { dataPath, legacyPluginDir, migrateLegacyData, pluginDir } from "./data-
  */
 export const LABEL_PREFIX = "com.paseo-plugins.launchd-jobs.";
 
-const RUNNER_NAME = "runner.sh";
+const RUNNER_NAME = "runner.mjs";
 /** How much of a log the panel gets. Older output is still in the file. */
 const LOG_TAIL_BYTES = 64 * 1024;
 const RUNS_TAIL_BYTES = 64 * 1024;
@@ -138,51 +139,14 @@ function isMissing(error: unknown): boolean {
  * moved out from under it would go on receiving output. Only the runner's own
  * stderr goes through launchd, for the case where the runner itself fails.
  */
-export const RUNNER_SCRIPT = [
-  "#!/bin/zsh",
-  "# Written by the launchd-jobs Paseo plugin; rewritten whenever a job is saved.",
-  "# launchd runs it as: runner.sh <slug> <command>, with PASEO_LAUNCHD_JOBS_DIR set.",
-  "set -u",
-  "zmodload zsh/datetime",
-  'slug="$1"',
-  'command="$2"',
-  'dir="$PASEO_LAUNCHD_JOBS_DIR"',
-  "# Where the plugin kept its files before plugin-data; see `place`.",
-  'legacy="${dir:h:h}/plugins/${dir:t}"',
-  "# Prints the path this run uses for one of its files, after moving the file out of the legacy",
-  "# directory if only that has it — the daemon's dataPath rule, file by file: the new directory",
-  "# when it has the file or neither does, the legacy one only when the move failed. launchd never",
-  "# runs two instances of one job, so nothing else writes these files meanwhile.",
-  "place() {",
-  '  if [[ "${dir:h:t}" == plugin-data && -f "$legacy/$1" && ! -e "$dir/$1" ]]; then',
-  '    mkdir -p "$dir/${1:h}"',
-  '    ln "$legacy/$1" "$dir/$1" 2>/dev/null && rm -f "$legacy/$1"',
-  "  fi",
-  '  if [[ -e "$dir/$1" || ! -e "$legacy/$1" ]]; then print -r -- "$dir/$1"; else print -r -- "$legacy/$1"; fi',
-  "}",
-  'log=$(place "logs/$slug.log")',
-  'runs=$(place "runs/$slug.jsonl")',
-  'mkdir -p "${log:h}" "${runs:h}"',
-  'if [[ -f "$log" && $(stat -f %z "$log") -gt 1048576 ]]; then',
-  '  mv -f "$log" "$log.1"',
-  "fi",
-  "started=$(date -u +%Y-%m-%dT%H:%M:%SZ)",
-  "start_time=$EPOCHREALTIME",
-  "{",
-  '  print -r -- "=== $started start"',
-  '  /bin/zsh -lc "$command"',
-  "  code=$?",
-  '  print -r -- "=== $(date -u +%Y-%m-%dT%H:%M:%SZ) exit $code"',
-  '} >> "$log" 2>&1',
-  "finished=$(date -u +%Y-%m-%dT%H:%M:%SZ)",
-  "duration_ms=$(printf '%.0f' $(( (EPOCHREALTIME - start_time) * 1000 )))",
-  'print -r -- "{\\"startedAt\\":\\"$started\\",\\"finishedAt\\":\\"$finished\\",\\"exitCode\\":$code,\\"durationMs\\":$duration_ms}" >> "$runs"',
-  'if [[ $(stat -f %z "$runs") -gt 262144 ]]; then',
-  '  tail -n 200 "$runs" > "$runs.tmp" && mv -f "$runs.tmp" "$runs"',
-  "fi",
-  "exit $code",
-  "",
-].join("\n");
+export { RUNNER_SCRIPT } from "./runner";
+
+export function nodePath(): string {
+  const path = process.env.PASEO_LAUNCHD_JOBS_NODE ?? (existsSync("/opt/homebrew/bin/node") ? "/opt/homebrew/bin/node" : process.execPath);
+  if (!isAbsolute(path)) throw new Error("PASEO_LAUNCHD_JOBS_NODE must be an absolute executable path");
+  accessSync(path, constants.X_OK);
+  return path;
+}
 
 async function ensureRunner(): Promise<string> {
   const path = runnerPath();
@@ -196,6 +160,7 @@ async function ensureRunner(): Promise<string> {
   }
   // Replaced, never rewritten in place: launchd may start it at any moment.
   if (current !== RUNNER_SCRIPT) writeScriptSync(path, RUNNER_SCRIPT);
+  writeScriptSync(join(pluginDir(), "runner.sh"), forwardingRunner());
   return path;
 }
 
@@ -367,11 +332,14 @@ function shellQuote(word: string): string {
  * The command as the user wrote it, when the plist is in the runner shape,
  * or the spawn line as launchd would run it otherwise, quoted for reading.
  */
-function commandOf(plist: PlistFile, runner: string): { command: string; managed: boolean } {
+export function commandOf(plist: PlistFile, runner: string): { command: string; managed: boolean } {
   const args = Array.isArray(plist.ProgramArguments)
     ? plist.ProgramArguments.filter((entry): entry is string => typeof entry === "string")
     : [];
-  if (args.length === 4 && args[0] === "/bin/zsh" && args[1] === runner) {
+  const allStrings = Array.isArray(plist.ProgramArguments) && plist.ProgramArguments.every((entry) => typeof entry === "string");
+  const shell = args[0] === "/bin/zsh" && args[1] === join(dirname(runner), "runner.sh");
+  const node = isAbsolute(args[0] ?? "") && (basename(args[0] ?? "") === "node" || args[0] === nodePath()) && args[1] === runner;
+  if (allStrings && args.length >= 4 && (shell || node)) {
     return { command: args[3] ?? "", managed: true };
   }
   return { command: args.map(shellQuote).join(" "), managed: false };
@@ -602,7 +570,7 @@ function scheduleXml(schedule: JobSpec["schedule"]): string {
   return `  <key>StartCalendarInterval</key>\n  <array>\n${dicts.join("")}  </array>\n`;
 }
 
-function plistXml(input: {
+export function plistXml(input: {
   slug: string;
   spec: JobSpec;
   runner: string;
@@ -623,7 +591,7 @@ function plistXml(input: {
     "<dict>",
     `  <key>Label</key>\n  <string>${escapeXml(labelFor(slug))}</string>`,
     "  <key>ProgramArguments</key>\n  <array>",
-    "    <string>/bin/zsh</string>",
+    `    <string>${escapeXml(nodePath())}</string>`,
     `    <string>${escapeXml(input.runner)}</string>`,
     `    <string>${escapeXml(slug)}</string>`,
     `    <string>${escapeXml(spec.command)}</string>`,
@@ -724,7 +692,7 @@ function assertSupported(): void {
 // follow (`relocateLegacyJobs`, after it).
 
 function legacyRunnerPath(): string {
-  return join(legacyPluginDir(), RUNNER_NAME);
+  return join(legacyPluginDir(), "runner.sh");
 }
 
 /**
@@ -739,7 +707,7 @@ function forwardingRunner(): string {
     "# Written by the launchd-jobs Paseo plugin, whose files moved to plugin-data. It forwards jobs",
     "# launchd loaded before the move, and is removed once every one of them has been reloaded.",
     `export PASEO_LAUNCHD_JOBS_DIR=${shellQuote(pluginDir())}`,
-    `exec /bin/zsh ${shellQuote(runnerPath())} "$@"`,
+    `exec ${shellQuote(nodePath())} ${shellQuote(runnerPath())} "$@"`,
     "",
   ].join("\n");
 }
@@ -828,6 +796,7 @@ export function moveLegacyFiles(isRunning: (slug: string) => boolean = launchdRe
       mkdirSync(join(pluginDir(), "logs"), { recursive: true });
       mkdirSync(join(pluginDir(), "runs"), { recursive: true });
       writeScriptSync(runnerPath(), RUNNER_SCRIPT);
+      writeScriptSync(join(pluginDir(), "runner.sh"), forwardingRunner());
       writeScriptSync(legacyRunner, forwardingRunner());
     } catch (error) {
       console.error(`[launchd-jobs] could not put a forwarder at ${legacyRunner}, so nothing moves this start:`, error);
@@ -898,11 +867,11 @@ async function removeForwardingRunner(): Promise<void> {
  */
 export function plistRepairs(plist: PlistFile, slug: string): [keyPath: string, type: string, value: string][] {
   const args = Array.isArray(plist.ProgramArguments) ? (plist.ProgramArguments as unknown[]) : [];
-  const ours = args.length === 4 && args[0] === "/bin/zsh" && (args[1] === legacyRunnerPath() || args[1] === runnerPath());
+  const ours = args.length === 4 && args[0] === "/bin/zsh" && (args[1] === legacyRunnerPath() || args[1] === join(pluginDir(), "runner.sh"));
   if (!ours) return [];
   const repairs: [string, string, string][] = [];
-  if (args[1] !== runnerPath()) {
-    repairs.push(["ProgramArguments", "-json", JSON.stringify(args.map((arg, index) => (index === 1 ? runnerPath() : arg)))]);
+  if (args[1] !== join(pluginDir(), "runner.sh")) {
+    repairs.push(["ProgramArguments", "-json", JSON.stringify(args.map((arg, index) => (index === 1 ? join(pluginDir(), "runner.sh") : arg)))]);
   }
   const env = plist.EnvironmentVariables;
   const dir = typeof env === "object" && env !== null ? (env as Record<string, unknown>)["PASEO_LAUNCHD_JOBS_DIR"] : undefined;

@@ -7,6 +7,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Every version
 as `@gpambrozio/paseo-launchd-jobs` and tagged here, so a version is something to install and a line
 to read before you move.
 
+## [0.6.1] — 2026-12-05
+
+### Fixed
+
+- Start launchd jobs with Node so macOS applies its disk access permission before the login shell runs. Preserve shell plist reading, log/history rotation and legacy data forwarding.
+- Prefer /opt/homebrew/bin/node; allow PASEO_LAUNCHD_JOBS_NODE to select an absolute executable, falling back to the daemon executable when Homebrew Node is absent.
+
 ## [0.6.0] — 2026-10-07
 
 ### Added

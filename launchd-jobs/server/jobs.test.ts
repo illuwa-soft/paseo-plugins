@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { dataPath, legacyPluginDir } from "./data-dir";
-import { loadedFromLegacy, moveLegacyFiles, plistRepairs, RUNNER_SCRIPT, type PlistFile } from "./jobs";
+import { commandOf, loadedFromLegacy, moveLegacyFiles, nodePath, plistRepairs, plistXml, RUNNER_SCRIPT, type PlistFile } from "./jobs";
 
 // Only the file moves and the pure plist logic are exercised here: nothing in
 // this file calls launchctl or touches ~/Library/LaunchAgents.
@@ -33,6 +33,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   if (previousHome === undefined) delete process.env.PASEO_HOME;
   else process.env.PASEO_HOME = previousHome;
   await rm(paseoHome, { recursive: true, force: true });
@@ -40,6 +41,76 @@ afterEach(async () => {
 
 /** No job is running; the tests never ask the real launchd. */
 const idle = (): boolean => false;
+
+describe.skipIf(process.platform !== "darwin")("node entry", () => {
+  it("accepts an executable override and rejects invalid paths before a job is saved", () => {
+    vi.stubEnv("PASEO_LAUNCHD_JOBS_NODE", process.execPath);
+    expect(nodePath()).toBe(process.execPath);
+    vi.stubEnv("PASEO_LAUNCHD_JOBS_NODE", "node");
+    expect(() => nodePath()).toThrow("absolute executable path");
+    vi.stubEnv("PASEO_LAUNCHD_JOBS_NODE", join(paseoHome, "missing-node"));
+    expect(() => nodePath()).toThrow();
+  });
+
+  it("records shell signal termination using the conventional 128 plus signal code", async () => {
+    const runner = join(newDir(), "runner.mjs");
+    await put(runner, RUNNER_SCRIPT);
+    const result = spawnSync(process.execPath, [runner, "backup", "kill -TERM $$"], {
+      env: { ...process.env, HOME: paseoHome, PASEO_LAUNCHD_JOBS_DIR: newDir() },
+    });
+    expect(result.status).toBe(143);
+    expect(JSON.parse(await readFile(join(newDir(), "runs/backup.jsonl"), "utf8")).exitCode).toBe(143);
+  });
+  it("writes a node plist and reads old shell jobs with trailing arguments", () => {
+    const runner = join(newDir(), "runner.mjs");
+    const command = "echo '<&>' --timeout-seconds 3600";
+    const xml = plistXml({ slug: "backup", runner, path: "/usr/bin", spec: {
+      name: "Backup", command, cwd: null, schedule: { type: "interval", seconds: 60 },
+    } });
+    const parsed = JSON.parse(execFileSync("plutil", ["-convert", "json", "-o", "-", "-"], { input: xml, encoding: "utf8" }));
+    expect(parsed.ProgramArguments).toEqual([nodePath(), runner, "backup", command]);
+    expect(commandOf(parsed, runner)).toEqual({ command, managed: true });
+    expect(commandOf({ ProgramArguments: ["/bin/zsh", join(newDir(), "runner.sh"), "backup", command, "unused"] }, runner))
+      .toEqual({ command, managed: true });
+    expect(commandOf({ ProgramArguments: ["/bin/zsh", "/elsewhere/runner.sh", "backup", command] }, runner).managed).toBe(false);
+    expect(commandOf({ ProgramArguments: ["/bin/zsh", join(newDir(), "runner.sh"), null, "backup", command] }, runner).managed).toBe(false);
+  });
+
+  it("records output and timestamps, forwards exit codes and ignores an unused alternate command", async () => {
+    const runner = join(newDir(), "runner.mjs");
+    await put(runner, RUNNER_SCRIPT);
+    const result = spawnSync(process.execPath, [runner, "backup", "echo output; echo failure >&2; exit 23", "echo alternate"], {
+      env: { ...process.env, HOME: paseoHome, PASEO_LAUNCHD_JOBS_DIR: newDir() },
+    });
+    expect(result.status).toBe(23);
+    const log = await readFile(join(newDir(), "logs/backup.log"), "utf8");
+    expect(log).toMatch(/start\noutput\nfailure\n=== .* exit 23/);
+    expect(log).not.toContain("alternate");
+    const lines = (await readFile(join(newDir(), "runs/backup.jsonl"), "utf8")).trim().split("\n");
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0]!)).toEqual({
+      startedAt: expect.stringMatching(/^\d{4}-.*Z$/), finishedAt: expect.stringMatching(/^\d{4}-.*Z$/),
+      exitCode: 23, durationMs: expect.any(Number),
+    });
+    expect(JSON.parse(lines[0]!).durationMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it("rotates the log before writing and retains the last 200 history records", async () => {
+    const runner = join(newDir(), "runner.mjs");
+    await put(runner, RUNNER_SCRIPT);
+    await put(join(newDir(), "logs/backup.log"), "x".repeat(1048577));
+    await put(join(newDir(), "runs/backup.jsonl"), (JSON.stringify({ old: "x".repeat(1000) }) + "\n").repeat(300));
+    const result = spawnSync(process.execPath, [runner, "backup", "echo success"], {
+      env: { ...process.env, HOME: paseoHome, PASEO_LAUNCHD_JOBS_DIR: newDir() },
+    });
+    expect(result.status).toBe(0);
+    expect((await readFile(join(newDir(), "logs/backup.log.1"))).length).toBe(1048577);
+    expect(await readFile(join(newDir(), "logs/backup.log"), "utf8")).toContain("success");
+    const lines = (await readFile(join(newDir(), "runs/backup.jsonl"), "utf8")).trim().split("\n");
+    expect(lines).toHaveLength(200);
+    expect(JSON.parse(lines.at(-1)!).exitCode).toBe(0);
+  });
+});
 
 function newDir(): string {
   return join(paseoHome, "plugin-data", "launchd-jobs");
@@ -125,8 +196,8 @@ describe("moveLegacyFiles", () => {
 
     const forwarder = await readFile(join(legacyPluginDir(), "runner.sh"), "utf8");
     expect(forwarder).toContain(`export PASEO_LAUNCHD_JOBS_DIR=${newDir()}`);
-    expect(forwarder).toContain(`exec /bin/zsh ${join(newDir(), "runner.sh")} "$@"`);
-    expect(await readFile(join(newDir(), "runner.sh"), "utf8")).toContain('dir="$PASEO_LAUNCHD_JOBS_DIR"');
+    expect(forwarder).toContain(`exec ${nodePath()} ${join(newDir(), "runner.mjs")} "$@"`);
+    expect(await readFile(join(newDir(), "runner.mjs"), "utf8")).toBe(RUNNER_SCRIPT);
     expect(await readFile(join(newDir(), "jobs.json"), "utf8")).toContain("Backup");
     expect(await readFile(join(newDir(), "logs", "backup.log"), "utf8")).toBe("old log");
     expect(await readFile(join(newDir(), "runs", "backup.jsonl"), "utf8")).toBe("old runs");
@@ -274,13 +345,13 @@ describe("moveLegacyFiles", () => {
 });
 
 // The runner applies `dataPath`'s rule to each of its own files as it fires.
-// It uses BSD `stat` and zsh, so these run on macOS only.
+// Commands run through the macOS login shell.
 describe.skipIf(process.platform !== "darwin")("the runner, choosing each file's place", () => {
   function fire(): void {
-    const runner = join(newDir(), "runner.sh");
+    const runner = join(newDir(), "runner.mjs");
     fs.mkdirSync(newDir(), { recursive: true });
     fs.writeFileSync(runner, RUNNER_SCRIPT, "utf8");
-    execFileSync("/bin/zsh", [runner, "backup", "echo fired"], {
+    execFileSync(process.execPath, [runner, "backup", "echo fired"], {
       env: { ...process.env, HOME: paseoHome, PASEO_LAUNCHD_JOBS_DIR: newDir() },
     });
   }
