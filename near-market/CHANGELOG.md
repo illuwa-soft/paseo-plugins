@@ -2,7 +2,8 @@
 
 ## [0.2.0]
 
-- Receive signed market webhooks on `127.0.0.1:8787` behind a new off-by-default switch: HMAC-SHA256 and ±300 s timestamp checks, delivery-id dedupe, and `hire.created` acknowledged only after the polling path has created and started the agent.
+- Receive signed market webhooks on `127.0.0.1:8787` behind a new off-by-default switch: HMAC-SHA256 and ±300 s timestamp checks, delivery-id dedupe, and `hire.created` handled through the polling path under the same lock. Only a transient failure answers `5xx`; a state no redelivery can change (blocked, uncertain, no longer in progress) answers `200` with one notification per assignment, and a hire polling can still finish (no host connection yet, start in backoff) answers `202` and stays pending, with a notification after 10 minutes.
+- The first host connection seen by a lifecycle hook now wakes polling at once, and polling takes the state lock per assignment, so a webhook delivery never waits for a whole poll.
 - Read the webhook signing secret from a configurable Bitwarden item per request and fail closed with a notification when it is unavailable.
 
 ## [0.1.2]

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { configSchema, type Config } from "../shared/contracts";
-import { deliverEvent, type Delivery } from "./delivery";
+import { deliverEvent, HostUnavailable, type Delivery } from "./delivery";
 import { MarketError, VaultLocked, type Assignment, type Market } from "./market-client";
 import { StateStore } from "./state";
 import { startWebhook } from "./webhook";
@@ -17,7 +17,7 @@ const item: Assignment = { assignment: { assignmentId, status: "in_progress" }, 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { await Promise.all(cleanups.splice(0).map((cleanup) => cleanup())); });
 
-async function scenario(overrides: { config?: Partial<Config>; readSecret?: () => Promise<string>; items?: Assignment[] } = {}) {
+async function scenario(overrides: { config?: Partial<Config>; readSecret?: () => Promise<string>; items?: Assignment[]; noHost?: boolean } = {}) {
   const root = await mkdtemp(join(tmpdir(), "near-market-webhook-"));
   const store = new StateStore(root);
   let config = configSchema.parse({ enabled: true, webhookEnabled: true, ...overrides.config });
@@ -38,7 +38,11 @@ async function scenario(overrides: { config?: Partial<Config>; readSecret?: () =
   const agents = { create: vi.fn(async () => "worker-agent"), idle: vi.fn(async () => false) };
   const deliver = vi.fn((current: Config, delivery: Delivery) => store.locked(async () => {
     const state = await store.read("test");
-    return deliverEvent({ state, save: () => store.write(state), now: Date.now(), open: async () => ({ market, agents, config: current, deliverable: async () => null }) }, delivery);
+    const open = async () => {
+      if (overrides.noHost) throw new HostUnavailable();
+      return { market, agents, config: current, deliverable: async () => null };
+    };
+    return deliverEvent({ state, save: () => store.write(state), now: Date.now(), pollingEnabled: current.enabled, open }, delivery);
   }));
   const readSecret = vi.fn(overrides.readSecret ?? (async () => secret));
   const webhook = startWebhook({ settings, notifications: { send }, deliver, readSecret, port: 0 });
@@ -127,19 +131,71 @@ describe("webhook receiver", () => {
     expect(s.agents.create).toHaveBeenCalledOnce();
   });
 
-  it("answers 5xx when hire.created processing fails, records nothing, and notifies once", async () => {
+  it("answers 5xx for a transient REST failure, records nothing, and notifies once", async () => {
     const s = await scenario();
-    vi.mocked(s.market.start).mockRejectedValue(new MarketError(502, 0));
+    vi.mocked(s.market.assignments).mockRejectedValue(new MarketError(502, 0));
     const first = delivery("hire.created", { assignment_id: assignmentId });
     const response = await post(s.port, first.body, { headers: first.headers });
     expect(response.status).toBeGreaterThanOrEqual(500);
-    const state = JSON.parse(await readFile(join(s.root, "state.json"), "utf8"));
-    expect(state.deliveries ?? []).toEqual([]);
     const again = delivery("hire.created", { assignment_id: assignmentId });
     expect((await post(s.port, again.body, { headers: again.headers })).status).toBeGreaterThanOrEqual(500);
+    const state = JSON.parse(await readFile(join(s.root, "state.json"), "utf8").catch(() => "{}"));
+    expect(state.deliveries ?? []).toEqual([]);
     expect(s.send).toHaveBeenCalledOnce();
     expect(JSON.stringify(s.send.mock.calls)).not.toContain(secret);
     expect(s.webhook.status().consecutiveFailures).toBe(2);
+  });
+
+  it("accepts with 202 and leaves a start failure in backoff to polling", async () => {
+    const s = await scenario();
+    vi.mocked(s.market.start).mockRejectedValue(new MarketError(502, 0));
+    const { body, headers } = delivery("hire.created", { assignment_id: assignmentId });
+    expect((await post(s.port, body, { headers })).status).toBe(202);
+    const state = JSON.parse(await readFile(join(s.root, "state.json"), "utf8"));
+    expect(state.rows[assignmentId].phase).toBe("created");
+    expect(state.deliveries).toEqual([expect.objectContaining({ id: headers["x-market-delivery"], pending: true })]);
+    expect(s.webhook.status().consecutiveFailures).toBe(0);
+  });
+
+  it("answers 2xx and notifies once per assignment for a state retries cannot change", async () => {
+    const competition: Assignment = { ...item, job: { ...item.job, jobKind: "competition" } };
+    const s = await scenario({ items: [competition] });
+    const first = delivery("hire.created", { assignment_id: assignmentId });
+    expect((await post(s.port, first.body, { headers: first.headers })).status).toBe(200);
+    const second = delivery("hire.created", { assignment_id: assignmentId }, "77777777-7777-4777-8777-777777777777");
+    expect((await post(s.port, second.body, { headers: second.headers })).status).toBe(200);
+    expect(s.agents.create).not.toHaveBeenCalled();
+    expect(s.send).toHaveBeenCalledOnce();
+    expect(s.send).toHaveBeenCalledWith(expect.objectContaining({ key: `webhook-attention-${assignmentId}` }));
+    const state = JSON.parse(await readFile(join(s.root, "state.json"), "utf8"));
+    expect(state.rows[assignmentId].phase).toBe("blocked");
+    expect(state.deliveries.map((entry: { id: string }) => entry.id)).toEqual([first.headers["x-market-delivery"], second.headers["x-market-delivery"]]);
+    expect(s.webhook.status().consecutiveFailures).toBe(0);
+  });
+
+  it("answers 2xx with a notification when agent creation became uncertain", async () => {
+    const s = await scenario();
+    vi.mocked(s.agents.create).mockRejectedValue(new Error("timeout"));
+    const { body, headers } = delivery("hire.created", { assignment_id: assignmentId });
+    expect((await post(s.port, body, { headers })).status).toBe(200);
+    expect(s.send).toHaveBeenCalledWith(expect.objectContaining({ key: `webhook-attention-${assignmentId}` }));
+    const state = JSON.parse(await readFile(join(s.root, "state.json"), "utf8"));
+    expect(state.rows[assignmentId].phase).toBe("uncertain");
+  });
+
+  it("accepts with 202 and records a pending delivery when the host is not connected yet", async () => {
+    const s = await scenario({ noHost: true });
+    const { body, headers } = delivery("hire.created", { assignment_id: assignmentId });
+    expect((await post(s.port, body, { headers })).status).toBe(202);
+    const state = JSON.parse(await readFile(join(s.root, "state.json"), "utf8"));
+    expect(state.deliveries).toEqual([expect.objectContaining({ id: headers["x-market-delivery"], pending: true })]);
+    expect((await post(s.port, body, { headers })).status).toBe(200);
+  });
+
+  it("still answers 503 without a host when polling is off, since nothing would pick the hire up", async () => {
+    const s = await scenario({ noHost: true, config: { enabled: false } });
+    const { body, headers } = delivery("hire.created", { assignment_id: assignmentId });
+    expect((await post(s.port, body, { headers })).status).toBe(503);
   });
 
   it("answers 5xx when the assignment is missing from the REST re-read", async () => {

@@ -27,6 +27,8 @@ const phaseLabels: Record<string, string> = {
   "listen-failed": "포트 열기 실패",
   ok: "처리 완료",
   duplicate: "중복 전달",
+  pending: "polling 대기",
+  attention: "확인 필요",
   ping: "Ping 응답",
   "unknown-handle": "모르는 handle",
   method: "허용하지 않는 메서드",

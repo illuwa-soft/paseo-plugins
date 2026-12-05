@@ -15,6 +15,8 @@ const deliverySchema = z.object({
   event: z.string().max(128),
   assignmentId: z.string().nullable(),
   at: z.number(),
+  // Accepted with 2xx but left for the polling tick to finish.
+  pending: z.literal(true).optional(),
 });
 const schema = z.object({
   version: z.literal(1),
