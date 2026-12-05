@@ -31,6 +31,7 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
   let again = false;
   let failures = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let turnTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingNoticed = false;
   const announce = createAnnouncer(server.notifications);
   let status: Status = { phase: "waiting-for-host", lastPollAt: null, nextPollAt: null, assignments: [] };
@@ -127,7 +128,24 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
   const unsubscribe = settings.subscribe(() => wake());
   const off = [
     server.addHook("agent.turn.before", async (_event, context) => { adopt(context.paseo); }),
-    server.addHook("agent.turn.after", async (_event, context) => { adopt(context.paseo); }),
+    server.addHook("agent.turn.after", async (event, context) => {
+      adopt(context.paseo);
+      if (stopped) return;
+      // Read after any in-flight creation saves its agent id and active phase.
+      const assignmentId = await serial(async () => {
+        const document = await settings.read();
+        if (document.status !== "ready" || !document.values.enabled) return undefined;
+        const state = await store.read(account(document.values));
+        return Object.entries(state.rows).find(([, row]) => row.phase === "active" && row.agentId === event.agent.id)?.[0];
+      });
+      if (!assignmentId || stopped) return;
+      const snapshot = await context.paseo.agents.ref(event.agent.id).refresh().catch(() => null);
+      if (snapshot?.agent.labels["near-market.assignment"] !== assignmentId || stopped) return;
+      if (busy) { wake(); return; }
+      // Duplicate turn hooks and nearby worker finishes share one immediate poll.
+      if (turnTimer) clearTimeout(turnTimer);
+      turnTimer = setTimeout(() => { turnTimer = undefined; wake(); }, 100);
+    }),
   ];
   void tick();
   return {
@@ -142,6 +160,6 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
     remember: adopt,
     announce,
     status() { return status; },
-    stop() { stopped = true; if (timer) clearTimeout(timer); unsubscribe(); off.forEach((cleanup) => cleanup()); },
+    stop() { stopped = true; if (timer) clearTimeout(timer); if (turnTimer) clearTimeout(turnTimer); unsubscribe(); off.forEach((cleanup) => cleanup()); },
   };
 }
