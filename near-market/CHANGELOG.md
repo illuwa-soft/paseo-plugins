@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.4]
+
+- Wake polling when an active assignment worker finishes a turn, coalescing nearby completion events instead of waiting for the next polling interval.
+
 ## [0.2.3]
 
 - Identify the market account by handle so moving the Bitwarden folder or token item keeps polling and webhook deliveries working, including active assignments. Read existing composite account keys automatically while preserving assignment and delivery records; changing the handle still refuses the saved state.

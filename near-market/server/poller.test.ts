@@ -71,9 +71,11 @@ async function pollerScenario() {
   const market: Market = { assignments: vi.fn(async () => [pendingItem]), start: vi.fn(async () => {}), message: vi.fn(async () => {}), submit: vi.fn(async () => {}) };
   const agents = { create: vi.fn(async () => "worker-agent"), idle: vi.fn(async () => false) };
   const poller = startPoller(server, { market: async () => market, agents: () => agents });
+  const refresh = vi.fn(async () => ({ agent: { labels: { "near-market.assignment": pendingId } } }));
+  const host = { agents: { ref: () => ({ refresh }) } } as unknown as Host;
   const statePath = join(home, "plugin-data", "near-market", "state.json");
   return {
-    home, config, listeners, hooks, send, market, agents, poller, statePath,
+    home, config, listeners, hooks, send, market, agents, poller, statePath, host, refresh,
     async state() { return JSON.parse(await readFile(statePath, "utf8")); },
     async cleanup() { poller.stop(); vi.unstubAllEnvs(); await rm(home, { recursive: true, force: true }); },
   };
@@ -84,7 +86,7 @@ it("keeps hire.created pending without a host, then processes it as soon as a ho
   try {
     await expect(s.poller.deliver(s.config, { id: "d-1", event: "hire.created", assignmentId: pendingId })).resolves.toEqual({ kind: "pending" });
     expect((await s.state()).deliveries).toEqual([expect.objectContaining({ id: "d-1", pending: true })]);
-    await s.hooks["agent.turn.after"]?.({}, { paseo: {} as Host });
+    await s.hooks["agent.turn.after"]?.({ agent: { id: "unrelated" } }, { paseo: s.host });
     await vi.waitFor(async () => {
       const state = await s.state();
       expect(state.rows[pendingId]?.phase).toBe("active");
@@ -115,7 +117,7 @@ it("notifies once per assignment when polling settles a pending webhook hire int
   try {
     vi.mocked(s.agents.create).mockRejectedValue(new Error("timeout"));
     await expect(s.poller.deliver(s.config, { id: "d-1", event: "hire.created", assignmentId: pendingId })).resolves.toEqual({ kind: "pending" });
-    await s.hooks["agent.turn.after"]?.({}, { paseo: {} as Host });
+    await s.hooks["agent.turn.after"]?.({ agent: { id: "unrelated" } }, { paseo: s.host });
     await vi.waitFor(async () => {
       const state = await s.state();
       expect(state.rows[pendingId]?.phase).toBe("uncertain");
@@ -169,4 +171,62 @@ it.each(["legacy", "handle"])("keeps polling and signed webhooks working after v
     expect((await s.state()).rows[pendingId]).toEqual(row);
     expect((await s.state()).deliveries).toHaveLength(2);
   } finally { await webhook.stop(); await s.cleanup(); }
+});
+
+const workerTurn = { agent: { id: "worker-agent" }, turnId: "turn-1" };
+
+it("submits an active assignment promptly after its worker turn ends and coalesces repeated hooks", async () => {
+  const s = await pollerScenario();
+  try {
+    s.poller.remember(s.host);
+    await vi.waitFor(() => expect(s.poller.status().phase).toBe("polling"));
+    await mkdir(join(s.home, "plugin-data", "near-market", "deliverables"), { recursive: true });
+    await writeFile(join(s.home, "plugin-data", "near-market", "deliverables", `${pendingId}.md`), "# Ready");
+    s.agents.idle.mockResolvedValue(true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    vi.mocked(s.market.assignments).mockClear();
+    await Promise.all(Array.from({ length: 5 }, () => s.hooks["agent.turn.after"]!(workerTurn, { paseo: s.host })));
+    await vi.waitFor(() => expect(s.market.submit).toHaveBeenCalledWith(pendingId, "# Ready"));
+    await vi.waitFor(() => expect(s.poller.status().phase).toBe("polling"));
+    expect(s.market.assignments).toHaveBeenCalledOnce();
+    expect((await s.state()).rows[pendingId].phase).toBe("submitted");
+  } finally { await s.cleanup(); }
+});
+
+it("does not poll for unrelated, mismatched or terminal assignment agents", async () => {
+  const s = await pollerScenario();
+  try {
+    s.poller.remember(s.host);
+    await vi.waitFor(() => expect(s.poller.status().phase).toBe("polling"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    vi.mocked(s.market.assignments).mockClear();
+    const context = { paseo: s.host };
+    await s.hooks["agent.turn.after"]!({ agent: { id: "other" } }, context);
+    s.refresh.mockResolvedValueOnce({ agent: { labels: { "near-market.assignment": "other" } } });
+    await s.hooks["agent.turn.after"]!(workerTurn, context);
+    const state = await s.state();
+    state.rows[pendingId].phase = "submitted";
+    await writeFile(s.statePath, JSON.stringify(state));
+    await s.hooks["agent.turn.after"]!(workerTurn, context);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(s.market.assignments).not.toHaveBeenCalled();
+  } finally { await s.cleanup(); }
+});
+
+it("reruns a busy tick when the assignment worker finishes during its market request", async () => {
+  const s = await pollerScenario();
+  let release = () => {};
+  try {
+    s.poller.remember(s.host);
+    await vi.waitFor(() => expect(s.poller.status().phase).toBe("polling"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const request = new Promise<Assignment[]>((resolve) => { release = () => resolve([pendingItem]); });
+    vi.mocked(s.market.assignments).mockClear().mockReturnValueOnce(request);
+    s.listeners.forEach((listener) => listener());
+    await vi.waitFor(() => expect(s.market.assignments).toHaveBeenCalledTimes(1));
+    await s.hooks["agent.turn.after"]!(workerTurn, { paseo: s.host });
+    release();
+    await vi.waitFor(() => expect(s.market.assignments).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(s.poller.status().phase).toBe("polling"));
+  } finally { release(); await s.cleanup(); }
 });
