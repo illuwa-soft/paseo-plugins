@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.3]
+
+- Identify the market account by handle so moving the Bitwarden folder or token item keeps polling and webhook deliveries working, including active assignments. Read existing composite account keys automatically while preserving assignment and delivery records; changing the handle still refuses the saved state.
+
 ## [0.2.2]
 
 - Default the Bitwarden folder to `env/near_market/illuwa-soft`, where the token and webhook signing secret now live; the Bitwarden UI mangles folder names containing `.`. Saved settings keep their own folder value.

@@ -1,3 +1,6 @@
+import { createHmac } from "node:crypto";
+import { request } from "node:http";
+import { startWebhook } from "./webhook";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -123,4 +126,47 @@ it("notifies once per assignment when polling settles a pending webhook hire int
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(s.send.mock.calls.filter(([message]) => message.key === `webhook-attention-${pendingId}`)).toHaveLength(1);
   } finally { await s.cleanup(); }
+});
+
+// Exercise the receiver with the real poller delivery callback and persisted state.
+it.each(["legacy", "handle"])("keeps polling and signed webhooks working after vault moves with %s state", async (format) => {
+  const s = await pollerScenario();
+  const row = { phase: "active", agentId: "existing-agent", attempts: 0, nextAttemptAt: 0 };
+  const secret = "whsec_account_identity_test_only_0123456789";
+  await mkdir(join(s.home, "plugin-data", "near-market"), { recursive: true });
+  const account = format === "legacy" ? `${s.config.handle}:${s.config.bitwardenFolder}:${s.config.bitwardenItem}` : s.config.handle;
+  await writeFile(s.statePath, JSON.stringify({ version: 1, account, rows: { [pendingId]: row }, deliveries: [] }));
+  const webhook = startWebhook({ settings: s.poller.settings, notifications: { send: s.send }, deliver: s.poller.deliver, readSecret: async () => secret, port: 0 });
+  const port = await webhook.ready();
+  async function send(id: string) {
+    const body = JSON.stringify({ event: "hire.changes_requested", assignment_id: pendingId });
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = createHmac("sha256", secret).update(`${timestamp}.${body}`).digest("hex");
+    return new Promise<number>((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port: port ?? 0, path: `/hooks/market.near.ai/${s.config.handle}`, method: "POST", headers: { "content-type": "application/json", "x-market-event": "hire.changes_requested", "x-market-delivery": id, "x-market-timestamp": timestamp, "x-market-signature": `sha256=${signature}` } }, (res) => { res.resume(); res.on("end", () => resolve(res.statusCode ?? 0)); });
+      req.on("error", reject);
+      req.end(body);
+    });
+  }
+  try {
+    s.config.bitwardenFolder = "moved/folder";
+    s.poller.remember({} as Host);
+    await vi.waitFor(() => expect(s.poller.status().phase).toBe("polling"));
+    expect(await send("folder-moved")).toBe(200);
+    s.config.bitwardenItem = "MOVED_TOKEN";
+    s.listeners.forEach((listener) => listener());
+    await vi.waitFor(() => expect(s.market.assignments).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(s.poller.status().phase).toBe("polling"));
+    expect(await send("item-moved")).toBe(200);
+    expect((await s.state()).account).toBe(s.config.handle);
+    expect((await s.state()).rows[pendingId]).toEqual(row);
+    expect((await s.state()).deliveries.map((entry: { id: string }) => entry.id)).toEqual(["folder-moved", "item-moved"]);
+    expect(s.agents.create).not.toHaveBeenCalled();
+    s.config.handle = "different-account";
+    s.listeners.forEach((listener) => listener());
+    await vi.waitFor(() => expect(s.poller.status().phase).toBe("poll-failed"));
+    expect(await send("account-changed")).toBe(500);
+    expect((await s.state()).rows[pendingId]).toEqual(row);
+    expect((await s.state()).deliveries).toHaveLength(2);
+  } finally { await webhook.stop(); await s.cleanup(); }
 });
