@@ -47,16 +47,18 @@ get a check to run.
 Comments in the plugins' code are English, like the upstream they track; strings a user sees may be
 Korean. `check-comment-language.mjs` below enforces the first half.
 
-The checks `checks.yml` runs, locally. The repo-level scripts run from the repo root and take the
-plugin folders as arguments — with none they print a usage line and check nothing:
+로컬 검사는 저장소 루트에서 다음 명령으로 실행한다. 실행기는 바로 아래 디렉터리의
+`paseo-plugin.json`을 자동 탐색해 모든 플러그인에 기존 네 가지 저장소 검사와
+`npm ci`, `npm run typecheck`, `npm test`를 실행한다. 새 플러그인을 추가할 때 목록을
+수동 갱신할 필요가 없다. 플러그인이 없거나 검사 하나가 실패하면 즉시 실패한다.
+실행기 자체의 fixture 테스트도 먼저 실행한다. 기준 ref는 먼저 fetch한 검토 base를 지정한다.
 
 ```bash
-node .github/scripts/check-plugin-consistency.mjs skills github-board launchd-jobs herald model-pricing firstmate browser-only
-node .github/scripts/check-changelog-bump.mjs origin/main skills github-board launchd-jobs herald model-pricing firstmate browser-only
-node .github/scripts/check-lucide-icons.mjs skills github-board launchd-jobs herald model-pricing firstmate browser-only
-node .github/scripts/check-comment-language.mjs skills github-board launchd-jobs herald model-pricing firstmate browser-only
-for p in skills github-board launchd-jobs herald model-pricing firstmate browser-only; do (cd "$p" && npm ci && npm run typecheck && npm test); done
+node .github/scripts/check-all-plugins.mjs origin/main
 ```
+
+근거: [PR #44](https://github.com/illuwa-soft/paseo-plugins/pull/44)의 새 `near-market`이
+기존 수동 검사 목록에서 빠졌던 사례를 방지한다. Actions 비활성화 결정은 그대로 따른다.
 
 ## There is no workspace root
 
