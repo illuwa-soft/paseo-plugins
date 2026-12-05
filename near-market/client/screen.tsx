@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Text, View } from "react-native";
 import { useSettings, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { ScrollView, SettingsAction, SettingsCard, SettingsInput, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
-import { configSchema, preferences, type Config } from "../shared/contracts";
+import { configSchema, preferences, WEBHOOK_HOST, WEBHOOK_PORT, type Config } from "../shared/contracts";
 import { phaseLabel, useMarketStatus } from "./status";
 
 function Editor({ values, save, saving, error }: { values: Config; save: (value: Config) => void; saving: boolean; error: string | null }) {
@@ -16,7 +16,7 @@ function Editor({ values, save, saving, error }: { values: Config; save: (value:
   return <SettingsSection title="설정">
     <SettingsCard>
       <SettingsSwitch label="Polling 사용" value={draft.enabled} onValueChange={(enabled) => setDraft({ ...draft, enabled })} />
-      <SettingsSwitch label="Webhook 수신 사용 (127.0.0.1:8787)" value={draft.webhookEnabled} onValueChange={(webhookEnabled) => setDraft({ ...draft, webhookEnabled })} />
+      <SettingsSwitch label={`Webhook 수신 사용 (${WEBHOOK_HOST}:${WEBHOOK_PORT})`} value={draft.webhookEnabled} onValueChange={(webhookEnabled) => setDraft({ ...draft, webhookEnabled })} />
       {fields.map(([key, label]) => <SettingsInput key={key} label={label} initialValue={draft[key]} onChangeText={(text) => setDraft((current) => ({ ...current, [key]: text }))} />)}
       <SettingsInput label="Polling 주기 (초, 30–3600)" initialValue={String(draft.pollSeconds)} onChangeText={(text) => setDraft((current) => ({ ...current, pollSeconds: Number(text) }))} />
       <SettingsAction label="비밀값은 호스트의 rbw에서만 읽습니다." hint="설정 화면을 한 번 연 뒤 호스트 연결이 준비됩니다. 잠금 해제는 호스트에서 rbw unlock을 실행하세요." actionLabel="저장" disabled={!parsed.success || saving} error={error ?? (!parsed.success ? "설정 값을 확인해 주세요." : null)} onPress={() => { if (parsed.success) save(parsed.data); }} />

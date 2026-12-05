@@ -2,7 +2,9 @@ import { afterEach, it, expect } from "vitest";
 import { mkdtemp, readFile, rm, stat, mkdir, writeFile, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { StateStore } from "./state";
+import { spawnSync } from "node:child_process";
+import { utimes } from "node:fs/promises";
+import { LOCK_STALE_MS, StateStore } from "./state";
 import { readDeliverable } from "./assignment";
 
 const roots: string[] = [];
@@ -39,4 +41,30 @@ it("reads a finished deliverable and refuses symlinks and oversized files", asyn
   await expect(readDeliverable(directory, "link")).rejects.toThrow();
   await writeFile(join(deliverables, "big.md"), "x".repeat(256 * 1024 + 1));
   await expect(readDeliverable(directory, "big")).rejects.toThrow("deliverable_size");
+});
+
+it("reclaims a lock whose owner process is gone, or that a live process has held past the timeout", async () => {
+  const directory = await root();
+  const store = new StateStore(directory);
+  const lock = join(directory, "state.lock");
+  const ownerFile = join(lock, "owner.json");
+  const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+  await mkdir(lock);
+  await writeFile(ownerFile, JSON.stringify({ pid: dead, at: Date.now(), token: "crashed" }));
+  await expect(store.locked(async () => "ran")).resolves.toBe("ran");
+
+  // A live owner (this test runner's parent) within the timeout keeps its lock.
+  await mkdir(lock);
+  await writeFile(ownerFile, JSON.stringify({ pid: process.ppid, at: Date.now(), token: "live" }));
+  await expect(store.locked(async () => "ran")).rejects.toThrow();
+  // The pid may have been reused, so a lock older than the timeout is reclaimed anyway.
+  await writeFile(ownerFile, JSON.stringify({ pid: process.ppid, at: Date.now() - LOCK_STALE_MS - 1, token: "old" }));
+  await expect(store.locked(async () => "ran")).resolves.toBe("ran");
+
+  // A crash between creating the lock and naming its owner falls back to the directory's age.
+  await mkdir(lock);
+  await expect(store.locked(async () => "ran")).rejects.toThrow();
+  const old = new Date(Date.now() - LOCK_STALE_MS - 1000);
+  await utimes(lock, old, old);
+  await expect(store.locked(async () => "ran")).resolves.toBe("ran");
 });

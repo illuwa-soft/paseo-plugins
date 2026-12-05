@@ -8,7 +8,7 @@ State lives in `$PASEO_HOME/plugin-data/near-market/state.json`. Writes use an e
 
 ## Recovery
 
-Stop the plugin before operator recovery. Inspect all daemon agent pages, including archived agents, for the exact `near-market.assignment` label. If any matching agent exists or the lookup fails, do not reset the row. If creation is proven not to have reached the daemon, back up state, acquire `state.lock`, remove only the confirmed uncertain row, then fsync and atomically replace state before releasing the lock. Reload and enable polling. A stale lock also requires operator investigation; it is never stolen by elapsed time.
+Stop the plugin before operator recovery. Inspect all daemon agent pages, including archived agents, for the exact `near-market.assignment` label. If any matching agent exists or the lookup fails, do not reset the row. If creation is proven not to have reached the daemon, back up state, acquire `state.lock`, remove only the confirmed uncertain row, then fsync and atomically replace state before releasing the lock. Reload and enable polling. The lock records its owner's pid; a lock whose owner process is gone, or that is older than 10 minutes (a pid can be reused), is reclaimed automatically, so stop the plugin before recovering by hand.
 
 This plugin uses the SDK host supplied by RPC/lifecycle contexts instead of opening a second independently authenticated daemon client. The screen is required once after a restart when no agent hook has supplied a host.
 
@@ -22,6 +22,6 @@ The receiver is off by default. With **Webhook 수신 사용** on, it listens on
 - `hire.created` re-reads the assignment from REST and runs the same processing as polling, under the same lock. It answers by what a market retry could still change, because 10 consecutive failures disable the webhook on the market's side:
   - `200` once the agent exists and the assignment was started.
   - `200` with one notification per assignment when the hire is in a state retries cannot change: blocked (competition, existing deliverable URL, start rejected with 4xx), uncertain agent creation, or no longer in progress.
-  - `202` when polling is on and can finish the hire later: no host connection yet, or a start failure waiting out its backoff. The delivery is recorded as pending; the first host connection wakes polling, and a delivery still pending after 10 minutes notifies.
+  - `202` when polling is on and can finish the hire later: no host connection yet, a broken model or token setting, or a start failure waiting out its backoff. The delivery is recorded as pending; the first host connection wakes polling, a delivery still pending after 10 minutes notifies, and one that polling settles as blocked or uncertain notifies once.
   - `5xx` only for a transient failure, such as the REST re-read failing or the assignment not listed yet, and `503` without a host while polling is off. `webhook.ping` answers `200`. `hire.changes_requested` and other events are only recorded.
 - Failures notify once per new failure reason. The market disables a webhook after 10 consecutive failed attempts, so polling stays on.

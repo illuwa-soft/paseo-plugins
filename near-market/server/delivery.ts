@@ -1,7 +1,11 @@
 import type { Config } from "../shared/contracts";
 import { processAssignment, type Agents } from "./assignment";
 import type { Market } from "./market-client";
-import type { DeliveryRecord, State } from "./state";
+import { ModelUnavailable } from "./agent";
+import { TokenInvalid } from "./market-client";
+import type { State } from "./state";
+
+type DeliveryRecord = NonNullable<State["deliveries"]>[number];
 
 /** One verified webhook delivery. Only identifiers are kept; the payload's brief is never trusted. */
 export interface Delivery {
@@ -52,6 +56,10 @@ const handledPhases = new Set(["active", "submitting", "submitted"]);
 // Phases processAssignment never leaves on its own, so a marketplace retry cannot change them.
 const terminalPhases = new Set(["blocked", "uncertain"]);
 
+function deferrable(error: unknown): boolean {
+  return error instanceof HostUnavailable || error instanceof ModelUnavailable || error instanceof TokenInvalid;
+}
+
 async function record(context: DeliveryContext, delivery: Delivery, pending: boolean): Promise<void> {
   const entry: DeliveryRecord = { id: delivery.id, event: delivery.event, assignmentId: delivery.assignmentId, at: context.now };
   if (pending) entry.pending = true;
@@ -75,8 +83,9 @@ export async function deliverEvent(context: DeliveryContext, delivery: Delivery)
     let worker: Worker;
     try { worker = await context.open(); }
     catch (error) {
-      // Only an SDK call can bring the host; until then the polling tick holds the hire.
-      if (error instanceof HostUnavailable && context.pollingEnabled) { await record(context, delivery, true); return { kind: "pending" }; }
+      // No host yet, or a model or token setting a person has to fix: redelivery cannot help, and the
+      // polling tick processes every in-progress assignment once the cause is gone, so the hire is kept.
+      if (context.pollingEnabled && deferrable(error)) { await record(context, delivery, true); return { kind: "pending" }; }
       throw error;
     }
     // The webhook body is a hint only: the assignment is read back from REST.
@@ -101,15 +110,24 @@ export async function deliverEvent(context: DeliveryContext, delivery: Delivery)
   return { kind: "done" };
 }
 
-/** Clears pending marks whose hire polling has moved past creation, or that the market no longer lists in progress. */
-export function settlePending(state: State, inProgress: ReadonlySet<string>): boolean {
+/**
+ * Clears pending marks whose hire polling has moved past creation, or that the
+ * market no longer lists in progress. Returns the hires it settled into a
+ * terminal phase, which the caller announces like a webhook terminal state.
+ */
+export function settlePending(state: State, inProgress: ReadonlySet<string>): { changed: boolean; terminal: { assignmentId: string; phase: string }[] } {
   let changed = false;
+  const terminal: { assignmentId: string; phase: string }[] = [];
   for (const entry of state.deliveries ?? []) {
     if (!entry.pending) continue;
     const row = entry.assignmentId ? state.rows[entry.assignmentId] : undefined;
-    if (!entry.assignmentId || !inProgress.has(entry.assignmentId) || (row && row.phase !== "intent" && row.phase !== "created")) { delete entry.pending; changed = true; }
+    if (!entry.assignmentId || !inProgress.has(entry.assignmentId) || (row && row.phase !== "intent" && row.phase !== "created")) {
+      delete entry.pending;
+      changed = true;
+      if (entry.assignmentId && row && terminalPhases.has(row.phase)) terminal.push({ assignmentId: entry.assignmentId, phase: row.phase });
+    }
   }
-  return changed;
+  return { changed, terminal };
 }
 
 /** The oldest pending mark's time, or null when nothing waits on polling. */
