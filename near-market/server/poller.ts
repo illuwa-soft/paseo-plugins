@@ -4,8 +4,9 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { preferences, type Config, type Status } from "../shared/contracts";
 import { assignmentAgents, ModelUnavailable, resolveModel, type Host } from "./agent";
 import { processAssignment, readDeliverable } from "./assignment";
+import { deliverEvent, HostUnavailable, type Delivery, type Worker } from "./delivery";
 import { MarketClient, readToken, VaultLocked, MarketError } from "./market-client";
-import { StateStore } from "./state";
+import { StateStore, type State } from "./state";
 
 export function startPoller(server: PluginServerContext) {
   const settings = server.registerSettings(preferences);
@@ -16,6 +17,25 @@ export function startPoller(server: PluginServerContext) {
   let failures = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let status: Status = { phase: "waiting-for-host", lastPollAt: null, nextPollAt: null, assignments: [] };
+  // Polling and webhook deliveries take the state lock one at a time inside this process;
+  // StateStore.locked still refuses a second process.
+  let queue: Promise<unknown> = Promise.resolve();
+  function serial<T>(action: () => Promise<T>): Promise<T> {
+    const run = queue.then(action);
+    queue = run.catch(() => {});
+    return run;
+  }
+  const account = (config: Config) => `${config.handle}:${config.bitwardenFolder}:${config.bitwardenItem}`;
+  function remember(state: State): void {
+    status.assignments = Object.entries(state.rows).map(([id, row]) => ({ id, phase: row.phase, agentId: row.agentId, attempts: row.attempts, nextAttemptAt: row.nextAttemptAt }));
+  }
+  async function open(config: Config): Promise<Worker> {
+    if (!host) throw new HostUnavailable();
+    const currentHost = host;
+    const resolvedConfig = { ...config, model: await resolveModel(currentHost.providers, config.provider, config.model, store.root) };
+    const market = new MarketClient(await readToken(config));
+    return { market, agents: assignmentAgents(currentHost, store.root), config: resolvedConfig, deliverable: (id) => readDeliverable(store.root, id) };
+  }
 
   async function tick(): Promise<void> {
     if (stopped || busy) return;
@@ -30,8 +50,8 @@ export function startPoller(server: PluginServerContext) {
       if (!host) { status.phase = "waiting-for-host"; return; }
       const currentHost = host;
       const resolvedConfig = { ...config, model: await resolveModel(currentHost.providers, config.provider, config.model, store.root) };
-      await store.locked(async () => {
-        const state = await store.read(`${config.handle}:${config.bitwardenFolder}:${config.bitwardenItem}`);
+      await serial(() => store.locked(async () => {
+        const state = await store.read(account(config));
         const market = new MarketClient(await readToken(config));
         const items = await market.assignments();
         status.lastPollAt = Date.now();
@@ -39,8 +59,8 @@ export function startPoller(server: PluginServerContext) {
           if (stopped) break;
           await processAssignment({ item, state, config: resolvedConfig, market, agents: assignmentAgents(currentHost, store.root), save: () => store.write(state), deliverable: (id) => readDeliverable(store.root, id), now: Date.now() });
         }
-        status.assignments = Object.entries(state.rows).map(([id, row]) => ({ id, phase: row.phase, agentId: row.agentId, attempts: row.attempts, nextAttemptAt: row.nextAttemptAt }));
-      });
+        remember(state);
+      }));
       failures = 0;
       status.phase = "polling";
     } catch (error) {
@@ -70,6 +90,14 @@ export function startPoller(server: PluginServerContext) {
   ];
   void tick();
   return {
+    settings,
+    deliver(config: Config, delivery: Delivery): Promise<"duplicate" | "done"> {
+      return serial(() => store.locked(async () => {
+        const state = await store.read(account(config));
+        try { return await deliverEvent({ state, save: () => store.write(state), now: Date.now(), open: () => open(config) }, delivery); }
+        finally { remember(state); }
+      }));
+    },
     remember(value: Host) { const first = host === null; host = value; if (first) wake(); },
     status() { return status; },
     stop() { stopped = true; if (timer) clearTimeout(timer); unsubscribe(); off.forEach((cleanup) => cleanup()); },

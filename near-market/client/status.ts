@@ -21,6 +21,24 @@ const phaseLabels: Record<string, string> = {
   submitted: "제출 완료",
   uncertain: "확인 필요",
   blocked: "중단됨",
+  // Webhook listener phases and request results from server/webhook.ts.
+  off: "꺼짐",
+  listening: "수신 대기",
+  "listen-failed": "포트 열기 실패",
+  ok: "처리 완료",
+  duplicate: "중복 전달",
+  ping: "Ping 응답",
+  "unknown-handle": "모르는 handle",
+  method: "허용하지 않는 메서드",
+  "too-large": "크기 초과",
+  unsigned: "서명 없음",
+  timestamp: "시각 범위 밖",
+  signature: "서명 불일치",
+  "invalid-request": "잘못된 요청",
+  "settings-invalid": "설정 오류",
+  "secret-unavailable": "Secret 항목 없음",
+  "host-unavailable": "호스트 연결 대기",
+  "processing-failed": "처리 실패",
 };
 
 // Unknown phases fall back to the raw value so new server phases stay visible.

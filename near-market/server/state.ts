@@ -10,9 +10,22 @@ const rowSchema = z.object({
   nextAttemptAt: z.number(),
   markdown: z.string().optional(),
 });
-const schema = z.object({ version: z.literal(1), account: z.string(), rows: z.record(z.string(), rowSchema) });
+const deliverySchema = z.object({
+  id: z.string().max(128),
+  event: z.string().max(128),
+  assignmentId: z.string().nullable(),
+  at: z.number(),
+});
+const schema = z.object({
+  version: z.literal(1),
+  account: z.string(),
+  rows: z.record(z.string(), rowSchema),
+  // Webhook delivery ids already handled; delivery.ts keeps it bounded.
+  deliveries: z.array(deliverySchema).optional(),
+});
 export type Row = z.infer<typeof rowSchema>;
 export type State = z.infer<typeof schema>;
+export type DeliveryRecord = z.infer<typeof deliverySchema>;
 
 export class StateStore {
   constructor(readonly root: string) {}

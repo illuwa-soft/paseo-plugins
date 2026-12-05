@@ -21,15 +21,26 @@ export class MarketError extends Error {
 }
 export class VaultLocked extends Error { constructor() { super("vault_locked"); } }
 
-export async function readToken(config: Config): Promise<string> {
-  // Never include subprocess stderr, token, or request headers in surfaced errors.
+async function readVaultItem(folder: string, item: string): Promise<string> {
+  // Never include subprocess stderr, the value, or request headers in surfaced errors.
   try { await run("rbw", ["unlocked"], { timeout: 10_000 }); } catch { throw new VaultLocked(); }
   let stdout: string;
-  try { ({ stdout } = await run("rbw", ["get", "--folder", config.bitwardenFolder, config.bitwardenItem], { timeout: 10_000, maxBuffer: 64 * 1024 })); }
+  try { ({ stdout } = await run("rbw", ["get", "--folder", folder, item], { timeout: 10_000, maxBuffer: 64 * 1024 })); }
   catch { throw new Error("vault_item_unavailable"); }
-  const token = stdout.split(/\r?\n/, 1)[0]?.trim() ?? "";
+  return stdout.split(/\r?\n/, 1)[0]?.trim() ?? "";
+}
+
+export async function readToken(config: Config): Promise<string> {
+  const token = await readVaultItem(config.bitwardenFolder, config.bitwardenItem);
   if (!/^aat_[a-f0-9]{32}$/.test(token)) throw new Error("vault_token_invalid");
   return token;
+}
+
+/** The webhook signing secret, read per request so a rotation needs no reload. */
+export async function readSigningSecret(config: Config): Promise<string> {
+  const secret = await readVaultItem(config.bitwardenFolder, config.webhookSecretItem);
+  if (!/^\S+$/.test(secret)) throw new Error("vault_secret_invalid");
+  return secret;
 }
 
 export class MarketClient implements Market {

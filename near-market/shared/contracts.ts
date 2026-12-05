@@ -10,6 +10,8 @@ export const configSchema = z.object({
   model: z.string().trim().default(""),
   mode: z.string().trim().min(1).default("auto"),
   pollSeconds: z.number().int().min(30).max(3600).default(300),
+  webhookEnabled: z.boolean().default(false),
+  webhookSecretItem: z.string().trim().min(1).default("NEAR_MARKET_WHSEC"),
 });
 export type Config = z.infer<typeof configSchema>;
 export const preferences = defineSettings({ id: "worker", scope: "host", version: 1, schema: configSchema });
@@ -18,6 +20,13 @@ export const statusSchema = z.object({
   lastPollAt: z.number().nullable(),
   nextPollAt: z.number().nullable(),
   assignments: z.array(z.object({ id: z.string(), phase: z.string(), agentId: z.string().nullable(), attempts: z.number(), nextAttemptAt: z.number() })),
+  webhook: z.object({
+    phase: z.string(),
+    lastDeliveryAt: z.number().nullable(),
+    lastResult: z.string().nullable(),
+    consecutiveFailures: z.number(),
+  }).optional(),
 });
 export const readStatus = defineRpc({ name: "market.status", input: z.object({}), output: statusSchema });
 export type Status = z.infer<typeof statusSchema>;
+export type WebhookStatus = NonNullable<Status["webhook"]>;

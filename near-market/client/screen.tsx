@@ -11,10 +11,12 @@ function Editor({ values, save, saving, error }: { values: Config; save: (value:
   const fields = [
     ["handle", "Handle"], ["bitwardenFolder", "Bitwarden 폴더"], ["bitwardenItem", "Bitwarden 항목 이름"],
     ["provider", "Provider"], ["model", "모델 (빈 값은 기본값)"], ["mode", "Mode"],
+    ["webhookSecretItem", "Webhook signing secret 항목 이름 (같은 폴더)"],
   ] as const;
   return <SettingsSection title="설정">
     <SettingsCard>
       <SettingsSwitch label="Polling 사용" value={draft.enabled} onValueChange={(enabled) => setDraft({ ...draft, enabled })} />
+      <SettingsSwitch label="Webhook 수신 사용 (127.0.0.1:8787)" value={draft.webhookEnabled} onValueChange={(webhookEnabled) => setDraft({ ...draft, webhookEnabled })} />
       {fields.map(([key, label]) => <SettingsInput key={key} label={label} initialValue={draft[key]} onChangeText={(text) => setDraft((current) => ({ ...current, [key]: text }))} />)}
       <SettingsInput label="Polling 주기 (초, 30–3600)" initialValue={String(draft.pollSeconds)} onChangeText={(text) => setDraft((current) => ({ ...current, pollSeconds: Number(text) }))} />
       <SettingsAction label="비밀값은 호스트의 rbw에서만 읽습니다." hint="설정 화면을 한 번 연 뒤 호스트 연결이 준비됩니다. 잠금 해제는 호스트에서 rbw unlock을 실행하세요." actionLabel="저장" disabled={!parsed.success || saving} error={error ?? (!parsed.success ? "설정 값을 확인해 주세요." : null)} onPress={() => { if (parsed.success) save(parsed.data); }} />
@@ -32,6 +34,9 @@ export function MarketScreen({ theme, layout }: PluginSurfaceProps) {
         <Text style={text}>{status.data ? phaseLabel(status.data.phase) : (status.isError ? "상태 조회 실패" : "연결 중")}</Text>
         <Text style={{ color: theme.colors.foregroundMuted }}>마지막 조회: {status.data?.lastPollAt ? new Date(status.data.lastPollAt).toLocaleString() : "아직 없음"}</Text>
         <Text style={{ color: theme.colors.foregroundMuted }}>다음 조회: {status.data?.phase === "disabled" ? "꺼짐" : status.data?.nextPollAt ? new Date(status.data.nextPollAt).toLocaleString() : "아직 없음"}</Text>
+        {status.data?.webhook && <Text style={{ color: status.data.webhook.consecutiveFailures > 0 ? theme.colors.statusWarning : theme.colors.foregroundMuted }}>
+          Webhook: {phaseLabel(status.data.webhook.phase)} · 최근 결과 {status.data.webhook.lastResult ? phaseLabel(status.data.webhook.lastResult) : "없음"}{status.data.webhook.consecutiveFailures > 0 ? ` · 연속 실패 ${status.data.webhook.consecutiveFailures}회` : ""}
+        </Text>}
         {status.data?.assignments.map((row) => <View key={row.id} style={{ paddingVertical: 8 }}>
           <Text selectable style={text}>{row.id}</Text><Text style={text}>{phaseLabel(row.phase)} · 실패 {row.attempts}회</Text>
           <Text selectable style={{ color: theme.colors.foregroundMuted }}>Agent: {row.agentId ?? "없음"}</Text>
