@@ -1,7 +1,7 @@
 {
   "id": "near-market",
   "name": "NEAR Market",
-  "description": "Polling-only assignment worker",
+  "description": "Polling and webhook assignment worker",
   "requirements": {
     "paseo": ">=0.18.0"
   }

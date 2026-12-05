@@ -6,6 +6,8 @@ describe("phaseLabel", () => {
   it("labels known phases in Korean", () => {
     expect(phaseLabel("polling")).toBe("조회 중");
     expect(phaseLabel("vault-locked")).toBe("Bitwarden 잠김");
+    expect(phaseLabel("listening")).toBe("수신 대기");
+    expect(phaseLabel("signature")).toBe("서명 불일치");
   });
 
   it("falls back to the raw value for an unknown phase", () => {

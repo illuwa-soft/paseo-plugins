@@ -3,23 +3,68 @@ import { join } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { preferences, type Config, type Status } from "../shared/contracts";
 import { assignmentAgents, ModelUnavailable, resolveModel, type Host } from "./agent";
-import { processAssignment, readDeliverable } from "./assignment";
-import { MarketClient, readToken, VaultLocked, MarketError } from "./market-client";
-import { StateStore } from "./state";
+import { processAssignment, readDeliverable, type Agents } from "./assignment";
+import { deliverEvent, HostUnavailable, oldestPending, settlePending, type Delivery, type DeliveryResult, type Worker } from "./delivery";
+import { MarketClient, readToken, VaultLocked, MarketError, type Market } from "./market-client";
+import { StateStore, type State } from "./state";
 
-export function startPoller(server: PluginServerContext) {
+/** A webhook hire left pending this long without polling finishing it notifies the user. */
+export const PENDING_NOTICE_MS = 10 * 60_000;
+
+export interface PollerDeps {
+  market(config: Config): Promise<Market>;
+  agents(host: Host, root: string): Agents;
+}
+
+const defaultDeps: PollerDeps = {
+  market: async (config) => new MarketClient(await readToken(config)),
+  agents: assignmentAgents,
+};
+
+export function startPoller(server: PluginServerContext, deps: PollerDeps = defaultDeps) {
   const settings = server.registerSettings(preferences);
   const store = new StateStore(join(process.env.PASEO_HOME ?? join(homedir(), ".paseo"), "plugin-data", "near-market"));
   let host: Host | null = null;
   let stopped = false;
   let busy = false;
+  let again = false;
   let failures = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let pendingNoticed = false;
   let status: Status = { phase: "waiting-for-host", lastPollAt: null, nextPollAt: null, assignments: [] };
+  // Polling and webhook deliveries take the state lock one at a time inside this process;
+  // StateStore.locked still refuses a second process.
+  let queue: Promise<unknown> = Promise.resolve();
+  function serial<T>(action: () => Promise<T>): Promise<T> {
+    const run = queue.then(action);
+    queue = run.catch(() => {});
+    return run;
+  }
+  const account = (config: Config) => `${config.handle}:${config.bitwardenFolder}:${config.bitwardenItem}`;
+  function remember(state: State): void {
+    status.assignments = Object.entries(state.rows).map(([id, row]) => ({ id, phase: row.phase, agentId: row.agentId, attempts: row.attempts, nextAttemptAt: row.nextAttemptAt }));
+  }
+  async function open(config: Config): Promise<Worker> {
+    if (!host) throw new HostUnavailable();
+    const currentHost = host;
+    const resolvedConfig = { ...config, model: await resolveModel(currentHost.providers, config.provider, config.model, store.root) };
+    const market = await deps.market(config);
+    return { market, agents: deps.agents(currentHost, store.root), config: resolvedConfig, deliverable: (id) => readDeliverable(store.root, id) };
+  }
+  // Reads without the lock: StateStore.write renames atomically, and this only decides a notification.
+  async function noticePending(config: Config): Promise<void> {
+    const oldest = await store.read(account(config)).then(oldestPending, () => null);
+    const stale = oldest !== null && Date.now() - oldest > PENDING_NOTICE_MS;
+    if (stale && !pendingNoticed) {
+      await server.notifications.send({ title: "NEAR Market webhook", body: "webhook으로 받은 hire.created가 10분 넘게 처리되지 않았습니다. 호스트 연결이 없으면 NEAR Market 화면을 한 번 열어 주세요.", key: "webhook-pending", open: { type: "screen", screenId: "market" } }).catch(() => {});
+    }
+    pendingNoticed = stale;
+  }
 
   async function tick(): Promise<void> {
     if (stopped || busy) return;
     busy = true;
+    again = false;
     let delay = 300_000;
     try {
       const document = await settings.read();
@@ -27,20 +72,26 @@ export function startPoller(server: PluginServerContext) {
       const config: Config = document.values;
       delay = config.pollSeconds * 1000;
       if (!config.enabled) { status.phase = "disabled"; return; }
+      if (config.webhookEnabled) await noticePending(config);
       if (!host) { status.phase = "waiting-for-host"; return; }
-      const currentHost = host;
-      const resolvedConfig = { ...config, model: await resolveModel(currentHost.providers, config.provider, config.model, store.root) };
-      await store.locked(async () => {
-        const state = await store.read(`${config.handle}:${config.bitwardenFolder}:${config.bitwardenItem}`);
-        const market = new MarketClient(await readToken(config));
-        const items = await market.assignments();
-        status.lastPollAt = Date.now();
-        for (const item of items) {
-          if (stopped) break;
-          await processAssignment({ item, state, config: resolvedConfig, market, agents: assignmentAgents(currentHost, store.root), save: () => store.write(state), deliverable: (id) => readDeliverable(store.root, id), now: Date.now() });
-        }
-        status.assignments = Object.entries(state.rows).map(([id, row]) => ({ id, phase: row.phase, agentId: row.agentId, attempts: row.attempts, nextAttemptAt: row.nextAttemptAt }));
-      });
+      const worker = await open(config);
+      const items = await worker.market.assignments();
+      status.lastPollAt = Date.now();
+      // One lock per assignment, so a webhook delivery waits for at most one assignment, not a whole poll.
+      for (const item of items) {
+        if (stopped) break;
+        await serial(() => store.locked(async () => {
+          const state = await store.read(account(config));
+          await processAssignment({ item, state, config: worker.config, market: worker.market, agents: worker.agents, save: () => store.write(state), deliverable: worker.deliverable, now: Date.now() });
+          remember(state);
+        }));
+      }
+      const inProgress = new Set(items.filter((item) => item.assignment.status === "in_progress").map((item) => item.assignment.assignmentId));
+      await serial(() => store.locked(async () => {
+        const state = await store.read(account(config));
+        if (settlePending(state, inProgress)) await store.write(state);
+        remember(state);
+      }));
       failures = 0;
       status.phase = "polling";
     } catch (error) {
@@ -56,21 +107,34 @@ export function startPoller(server: PluginServerContext) {
       }
     } finally {
       busy = false;
+      if (again) delay = 0;
       if (!stopped) { status.nextPollAt = Date.now() + delay; timer = setTimeout(() => { void tick(); }, delay); }
     }
   }
   function wake(): void {
     if (timer) clearTimeout(timer);
-    if (!busy && !stopped) void tick();
+    // A wake during a tick reruns it right after, so a host arriving mid-tick is not missed.
+    if (busy) again = true;
+    else if (!stopped) void tick();
   }
+  // The first host seen wakes the tick, so a pending webhook hire does not wait a whole poll interval.
+  function adopt(value: Host): void { const first = host === null; host = value; if (first) wake(); }
   const unsubscribe = settings.subscribe(() => wake());
   const off = [
-    server.addHook("agent.turn.before", async (_event, context) => { host = context.paseo; }),
-    server.addHook("agent.turn.after", async (_event, context) => { host = context.paseo; }),
+    server.addHook("agent.turn.before", async (_event, context) => { adopt(context.paseo); }),
+    server.addHook("agent.turn.after", async (_event, context) => { adopt(context.paseo); }),
   ];
   void tick();
   return {
-    remember(value: Host) { const first = host === null; host = value; if (first) wake(); },
+    settings,
+    deliver(config: Config, delivery: Delivery): Promise<DeliveryResult> {
+      return serial(() => store.locked(async () => {
+        const state = await store.read(account(config));
+        try { return await deliverEvent({ state, save: () => store.write(state), now: Date.now(), pollingEnabled: config.enabled, open: () => open(config) }, delivery); }
+        finally { remember(state); }
+      }));
+    },
+    remember: adopt,
     status() { return status; },
     stop() { stopped = true; if (timer) clearTimeout(timer); unsubscribe(); off.forEach((cleanup) => cleanup()); },
   };
