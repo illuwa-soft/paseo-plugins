@@ -42,7 +42,7 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
     queue = run.catch(() => {});
     return run;
   }
-  const account = (config: Config) => `${config.handle}:${config.bitwardenFolder}:${config.bitwardenItem}`;
+  const account = (config: Config) => config.handle;
   function remember(state: State): void {
     status.assignments = Object.entries(state.rows).map(([id, row]) => ({ id, phase: row.phase, agentId: row.agentId, attempts: row.attempts, nextAttemptAt: row.nextAttemptAt }));
   }

@@ -68,3 +68,17 @@ it("reclaims a lock whose owner process is gone, or that a live process has held
   await utimes(lock, old, old);
   await expect(store.locked(async () => "ran")).resolves.toBe("ran");
 });
+
+it("reads legacy state without a migration and still refuses a different handle", async () => {
+  const directory = await root();
+  const store = new StateStore(directory);
+  const previous = { version: 1, account: "account:old-folder:old-item", rows: { one: { phase: "active", agentId: "worker", attempts: 1, nextAttemptAt: 0 } }, deliveries: [{ id: "seen", event: "hire.created", assignmentId: "one", at: 1, pending: true }] };
+  await writeFile(join(directory, "state.json"), JSON.stringify(previous));
+  await expect(store.read("different")).rejects.toThrow("account_changed");
+  await expect(store.read("account:old-folder")).rejects.toThrow("account_changed");
+  expect(await store.read("account")).toEqual({ ...previous, account: "account" });
+  expect(JSON.parse(await readFile(join(directory, "state.json"), "utf8"))).toEqual(previous);
+  await store.write(await store.read("account"));
+  expect(await store.read("account")).toEqual({ ...previous, account: "account" });
+  await expect(store.read("different")).rejects.toThrow("account_changed");
+});

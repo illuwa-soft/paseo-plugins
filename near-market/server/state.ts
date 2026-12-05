@@ -83,7 +83,10 @@ export class StateStore {
       throw error;
     }
     const state = schema.parse(JSON.parse(raw));
-    if (state.account !== account) throw new Error("account_changed");
+    // Version 1 originally stored handle:folder:item; vault locations are not account identity.
+    const legacy = state.account.split(":", 3);
+    if (state.account !== account && (legacy.length !== 3 || legacy[0] !== account)) throw new Error("account_changed");
+    state.account = account;
     return state;
   }
 
