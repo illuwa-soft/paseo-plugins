@@ -74,11 +74,11 @@ lines from `print-disabled`.
 
 ## The runner
 
-launchd spawns `/bin/zsh <data>/runner.sh <slug> <command>`, not the command itself. The runner is
+launchd spawns `<node> <data>/runner.mjs <slug> <command>`. Node then starts `/bin/zsh -lc <command>`; macOS attributes disk access to the first executable. Prefer `/opt/homebrew/bin/node`, then the daemon executable if absent; `PASEO_LAUNCHD_JOBS_NODE` overrides this with an absolute executable path. Grant disk access to that executable through macOS settings when needed. The runner is
 what makes the screen's history and log exist: it appends start and exit markers around the
 command's output, writes one JSON line per run, and rotates both files. It is kept as a string
-constant in `server/jobs.ts`, rewritten on every save when it differs, so a change to it ships
-with the plugin and reaches every job the next time one is saved — **not** before. If the runner
+constant in `server/runner.ts`, installed by `server/jobs.ts`, rewritten on every save when it differs, so a change to it ships
+with the plugin. Startup refreshes the runner and the shell forwarder; saving a job changes its first executable to Node. If the runner
 format changes incompatibly, say so in the changelog.
 
 **The runner rotates the log, so launchd must not hold it open.** `StandardOutPath` is deliberately
@@ -94,7 +94,7 @@ own is the wrong answer on purpose-last: the daemon under the desktop app has la
 which is the problem being solved. The probe has a five-second timeout because an interactive shell
 with no TTY can misbehave.
 
-`managed` is whether the plist's `ProgramArguments` is exactly the four-element runner shape. A
+`managed` recognizes the Node runner shape and the old `/bin/zsh <data>/runner.sh <slug> <command>` shape. Trailing wrapper arguments remain ignored, as in the old runner; timeout flags belong inside the command. Saving an old job writes the Node shape. The current `runner.sh` remains a forwarder for old plists and interrupted legacy relocation. A
 hand-written plist under the prefix lists as unmanaged with its spawn line shown shell-quoted, and
 the detail pane says so.
 
