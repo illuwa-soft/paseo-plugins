@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.2]
+
+- Default the Bitwarden folder to `env/near_market/illuwa-soft`, where the token and webhook signing secret now live; the Bitwarden UI mangles folder names containing `.`. Saved settings keep their own folder value.
+
 ## [0.2.1]
 
 - Reclaim a state lock left by a crashed process: the lock records its owner's pid, and a lock whose owner is gone, or that is older than 10 minutes, is taken over instead of failing every webhook request with `500`.

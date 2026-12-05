@@ -8,7 +8,7 @@ export const WEBHOOK_PORT = 8787;
 export const configSchema = z.object({
   enabled: z.boolean().default(false),
   handle: z.string().trim().min(1).default("illuwa-soft"),
-  bitwardenFolder: z.string().trim().min(1).default("env/market.near.ai/illuwa-soft"),
+  bitwardenFolder: z.string().trim().min(1).default("env/near_market/illuwa-soft"),
   bitwardenItem: z.string().trim().min(1).default("NEAR_MARKET_AAT"),
   provider: z.string().trim().min(1).default("codex"),
   model: z.string().trim().default(""),
