@@ -1,0 +1,46 @@
+import { useRpc } from "@getpaseo/plugin/client";
+import { useQuery } from "@tanstack/react-query";
+import { readStatus } from "../shared/contracts";
+
+export const MARKET_SCREEN_ID = "market";
+export const MARKET_TITLE = "NEAR Market";
+
+// Display labels for phase values written by server/poller.ts and server/assignment.ts.
+const phaseLabels: Record<string, string> = {
+  "waiting-for-host": "호스트 연결 대기",
+  "invalid-settings": "설정 오류",
+  disabled: "꺼짐",
+  polling: "조회 중",
+  "vault-locked": "Bitwarden 잠김",
+  "model-unavailable": "모델 확인 불가",
+  "poll-failed": "조회 실패",
+  intent: "생성 준비",
+  created: "생성됨",
+  active: "작업 중",
+  submitting: "제출 중",
+  submitted: "제출 완료",
+  uncertain: "확인 필요",
+  blocked: "중단됨",
+};
+
+// Unknown phases fall back to the raw value so new server phases stay visible.
+export function phaseLabel(phase: string): string {
+  return phaseLabels[phase] ?? phase;
+}
+
+// Worker phases that need the user's attention; the sidebar badge turns to the warning colour for them.
+const attentionPhases = new Set(["invalid-settings", "vault-locked", "model-unavailable", "poll-failed"]);
+
+export function needsAttention(phase: string): boolean {
+  return attentionPhases.has(phase);
+}
+
+/**
+ * The worker status, polled every five seconds. The screen and the sidebar row
+ * share one query key, so with both on show they poll once between them, and
+ * either one calling the RPC hands the daemon its SDK host connection.
+ */
+export function useMarketStatus() {
+  const rpc = useRpc(readStatus);
+  return useQuery({ queryKey: ["near-market", "status"], queryFn: () => rpc({}), refetchInterval: 5000 });
+}

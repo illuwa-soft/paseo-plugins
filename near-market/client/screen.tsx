@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { Text, View } from "react-native";
-import { useRpc, useSettings, type PluginSurfaceProps } from "@getpaseo/plugin/client";
+import { useSettings, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { ScrollView, SettingsAction, SettingsCard, SettingsInput, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
-import { useQuery } from "@tanstack/react-query";
-import { configSchema, preferences, readStatus, type Config } from "../shared/contracts";
+import { configSchema, preferences, type Config } from "../shared/contracts";
+import { phaseLabel, useMarketStatus } from "./status";
 
 function Editor({ values, save, saving, error }: { values: Config; save: (value: Config) => void; saving: boolean; error: string | null }) {
   const [draft, setDraft] = useState(values);
@@ -22,33 +22,9 @@ function Editor({ values, save, saving, error }: { values: Config; save: (value:
   </SettingsSection>;
 }
 
-// Display labels for phase values written by server/poller.ts and server/assignment.ts.
-const phaseLabels: Record<string, string> = {
-  "waiting-for-host": "호스트 연결 대기",
-  "invalid-settings": "설정 오류",
-  disabled: "꺼짐",
-  polling: "조회 중",
-  "vault-locked": "Bitwarden 잠김",
-  "model-unavailable": "모델 확인 불가",
-  "poll-failed": "조회 실패",
-  intent: "생성 준비",
-  created: "생성됨",
-  active: "작업 중",
-  submitting: "제출 중",
-  submitted: "제출 완료",
-  uncertain: "확인 필요",
-  blocked: "중단됨",
-};
-
-// Unknown phases fall back to the raw value so new server phases stay visible.
-function phaseLabel(phase: string): string {
-  return phaseLabels[phase] ?? phase;
-}
-
 export function MarketScreen({ theme, layout }: PluginSurfaceProps) {
   const settings = useSettings(preferences);
-  const rpc = useRpc(readStatus);
-  const status = useQuery({ queryKey: ["near-market", "status"], queryFn: () => rpc({}), refetchInterval: 5000 });
+  const status = useMarketStatus();
   const text = { color: theme.colors.foreground };
   return <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surface0 }} contentContainerStyle={{ padding: layout.compact ? 12 : 20, gap: 16 }}>
     <SettingsSection title="NEAR Market 상태"><SettingsCard>
