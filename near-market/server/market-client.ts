@@ -20,6 +20,7 @@ export class MarketError extends Error {
   constructor(readonly status: number, readonly retryAfterMs: number) { super(`market_http_${status}`); }
 }
 export class VaultLocked extends Error { constructor() { super("vault_locked"); } }
+export class TokenInvalid extends Error { constructor() { super("vault_token_invalid"); } }
 
 async function readVaultItem(folder: string, item: string): Promise<string> {
   // Never include subprocess stderr, the value, or request headers in surfaced errors.
@@ -32,7 +33,7 @@ async function readVaultItem(folder: string, item: string): Promise<string> {
 
 export async function readToken(config: Config): Promise<string> {
   const token = await readVaultItem(config.bitwardenFolder, config.bitwardenItem);
-  if (!/^aat_[a-f0-9]{32}$/.test(token)) throw new Error("vault_token_invalid");
+  if (!/^aat_[a-f0-9]{32}$/.test(token)) throw new TokenInvalid();
   return token;
 }
 

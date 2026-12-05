@@ -1,6 +1,10 @@
 import { defineRpc, defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
 
+// The webhook listener's loopback address; the settings label and the server share it.
+export const WEBHOOK_HOST = "127.0.0.1";
+export const WEBHOOK_PORT = 8787;
+
 export const configSchema = z.object({
   enabled: z.boolean().default(false),
   handle: z.string().trim().min(1).default("illuwa-soft"),

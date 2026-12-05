@@ -106,3 +106,21 @@ it("notifies once when a webhook delivery stays pending for more than ten minute
     expect(s.send).toHaveBeenCalledOnce();
   } finally { await s.cleanup(); }
 });
+
+it("notifies once per assignment when polling settles a pending webhook hire into a terminal state", async () => {
+  const s = await pollerScenario();
+  try {
+    vi.mocked(s.agents.create).mockRejectedValue(new Error("timeout"));
+    await expect(s.poller.deliver(s.config, { id: "d-1", event: "hire.created", assignmentId: pendingId })).resolves.toEqual({ kind: "pending" });
+    await s.hooks["agent.turn.after"]?.({}, { paseo: {} as Host });
+    await vi.waitFor(async () => {
+      const state = await s.state();
+      expect(state.rows[pendingId]?.phase).toBe("uncertain");
+      expect(state.deliveries[0].pending).toBeUndefined();
+    });
+    await vi.waitFor(() => expect(s.send).toHaveBeenCalledWith(expect.objectContaining({ key: `webhook-attention-${pendingId}` })));
+    s.listeners.forEach((listener) => listener());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(s.send.mock.calls.filter(([message]) => message.key === `webhook-attention-${pendingId}`)).toHaveLength(1);
+  } finally { await s.cleanup(); }
+});

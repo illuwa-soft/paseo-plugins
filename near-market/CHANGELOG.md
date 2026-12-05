@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1]
+
+- Reclaim a state lock left by a crashed process: the lock records its owner's pid, and a lock whose owner is gone, or that is older than 10 minutes, is taken over instead of failing every webhook request with `500`.
+- Accept `hire.created` with `202` and keep it pending when the model or token setting is broken and polling is on, instead of answering `5xx` until a person fixes the setting. Polling processes the hire once the setting is fixed.
+- Notify once per assignment when polling settles a pending webhook hire as blocked or uncertain, sharing the webhook's once-per-assignment notice.
+- Build the webhook address and timestamp-window texts from the same constants the listener uses.
+
 ## [0.2.0]
 
 - Receive signed market webhooks on `127.0.0.1:8787` behind a new off-by-default switch: HMAC-SHA256 and ±300 s timestamp checks, delivery-id dedupe, and `hire.created` handled through the polling path under the same lock. Only a transient failure answers `5xx`; a state no redelivery can change (blocked, uncertain, no longer in progress) answers `200` with one notification per assignment, and a hire polling can still finish (no host connection yet, start in backoff) answers `202` and stays pending, with a notification after 10 minutes.

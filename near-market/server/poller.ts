@@ -4,6 +4,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { preferences, type Config, type Status } from "../shared/contracts";
 import { assignmentAgents, ModelUnavailable, resolveModel, type Host } from "./agent";
 import { processAssignment, readDeliverable, type Agents } from "./assignment";
+import { createAnnouncer } from "./attention";
 import { deliverEvent, HostUnavailable, oldestPending, settlePending, type Delivery, type DeliveryResult, type Worker } from "./delivery";
 import { MarketClient, readToken, VaultLocked, MarketError, type Market } from "./market-client";
 import { StateStore, type State } from "./state";
@@ -31,6 +32,7 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
   let failures = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let pendingNoticed = false;
+  const announce = createAnnouncer(server.notifications);
   let status: Status = { phase: "waiting-for-host", lastPollAt: null, nextPollAt: null, assignments: [] };
   // Polling and webhook deliveries take the state lock one at a time inside this process;
   // StateStore.locked still refuses a second process.
@@ -73,7 +75,7 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
       delay = config.pollSeconds * 1000;
       if (!config.enabled) { status.phase = "disabled"; return; }
       if (config.webhookEnabled) await noticePending(config);
-      if (!host) { status.phase = "waiting-for-host"; return; }
+      // open() is the one place that checks the host and resolves the model and token from this config.
       const worker = await open(config);
       const items = await worker.market.assignments();
       status.lastPollAt = Date.now();
@@ -89,12 +91,15 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
       const inProgress = new Set(items.filter((item) => item.assignment.status === "in_progress").map((item) => item.assignment.assignmentId));
       await serial(() => store.locked(async () => {
         const state = await store.read(account(config));
-        if (settlePending(state, inProgress)) await store.write(state);
+        const settled = settlePending(state, inProgress);
+        if (settled.changed) await store.write(state);
         remember(state);
+        settled.terminal.forEach(({ assignmentId, phase }) => announce(assignmentId, phase));
       }));
       failures = 0;
       status.phase = "polling";
     } catch (error) {
+      if (error instanceof HostUnavailable) { status.phase = "waiting-for-host"; return; }
       failures += 1;
       const previousPhase = status.phase;
       status.phase = error instanceof VaultLocked ? "vault-locked" : error instanceof ModelUnavailable ? "model-unavailable" : "poll-failed";
@@ -135,6 +140,7 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
       }));
     },
     remember: adopt,
+    announce,
     status() { return status; },
     stop() { stopped = true; if (timer) clearTimeout(timer); unsubscribe(); off.forEach((cleanup) => cleanup()); },
   };

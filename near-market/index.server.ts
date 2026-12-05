@@ -6,7 +6,7 @@ import { startWebhook } from "./server/webhook";
 
 export default function contribute(server: PluginServerContext) {
   const worker = startPoller(server);
-  const webhook = startWebhook({ settings: worker.settings, notifications: server.notifications, deliver: worker.deliver, readSecret: readSigningSecret });
+  const webhook = startWebhook({ settings: worker.settings, notifications: server.notifications, deliver: worker.deliver, readSecret: readSigningSecret, announce: worker.announce });
   server.handle(readStatus, async (_input, { paseo }) => {
     worker.remember(paseo);
     return { ...worker.status(), webhook: webhook.status() };

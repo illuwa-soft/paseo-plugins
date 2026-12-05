@@ -3,12 +3,12 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import type { PluginServerContext, PluginSettings } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import type { configSchema, Config, WebhookStatus } from "../shared/contracts";
+import { WEBHOOK_HOST, WEBHOOK_PORT, type configSchema, type Config, type WebhookStatus } from "../shared/contracts";
+import { createAnnouncer, type Announce } from "./attention";
 import { HostUnavailable, type Delivery, type DeliveryResult } from "./delivery";
 import { VaultLocked } from "./market-client";
 
-export const WEBHOOK_HOST = "127.0.0.1";
-export const WEBHOOK_PORT = 8787;
+export { WEBHOOK_HOST, WEBHOOK_PORT };
 export const WEBHOOK_PREFIX = "/hooks/market.near.ai/";
 export const MAX_BODY_BYTES = 1024 * 1024;
 export const MAX_SKEW_SECONDS = 300;
@@ -22,6 +22,8 @@ export interface WebhookOptions {
   notifications: Pick<PluginServerContext["notifications"], "send">;
   deliver(config: Config, delivery: Delivery): Promise<DeliveryResult>;
   readSecret(config: Config): Promise<string>;
+  /** Shared with the polling tick so each assignment is announced once; defaults to a private one. */
+  announce?: Announce;
   host?: string;
   port?: number;
 }
@@ -34,12 +36,12 @@ type Reason =
 interface Outcome { status: number; reason: Reason | "ok" | "duplicate" | "ping" | "pending" | "attention" | "not-found" }
 
 // User-facing notification bodies. They never carry a secret, token, header, or payload text.
-const reasonMessages: Record<Reason | "listen-failed", string> = {
+const reasonMessages = (address: string): Record<Reason | "listen-failed", string> => ({
   "unknown-handle": "설정한 handle과 다른 webhook 경로로 요청이 와서 404로 답했습니다.",
   method: "POST가 아닌 webhook 요청을 거부했습니다.",
   "too-large": "크기 상한을 넘는 webhook 요청을 413으로 거부했습니다.",
   unsigned: "서명 헤더가 없는 webhook 요청을 401로 거부했습니다.",
-  timestamp: "시각이 ±300초를 벗어난 webhook 요청을 401로 거부했습니다.",
+  timestamp: `시각이 ±${MAX_SKEW_SECONDS}초를 벗어난 webhook 요청을 401로 거부했습니다.`,
   signature: "서명이 맞지 않는 webhook 요청을 401로 거부했습니다.",
   "invalid-request": "형식이 잘못된 webhook 요청을 400으로 거부했습니다.",
   "settings-invalid": "설정을 읽을 수 없어 webhook 요청을 503으로 거부했습니다.",
@@ -47,8 +49,8 @@ const reasonMessages: Record<Reason | "listen-failed", string> = {
   "secret-unavailable": "webhook signing secret 항목을 읽을 수 없어 503으로 거부했습니다. 설정의 항목 이름을 확인해 주세요.",
   "host-unavailable": "polling이 꺼져 있고 호스트 연결도 없어 hire.created에 503으로 답했습니다. polling을 켜거나 NEAR Market 화면을 한 번 열어 주세요.",
   "processing-failed": "hire.created를 일시적인 오류로 처리하지 못해 5xx로 답했습니다. 마켓이 재전송하고, 연속 10회 실패하면 webhook을 끕니다.",
-  "listen-failed": "webhook 수신 포트를 열지 못했습니다. 127.0.0.1:8787을 다른 프로세스가 쓰는지 확인해 주세요.",
-};
+  "listen-failed": `webhook 수신 포트를 열지 못했습니다. ${address}을 다른 프로세스가 쓰는지 확인해 주세요.`,
+});
 
 /** Compares `sha256=<hex>` against HMAC-SHA256(secret, "<timestamp>.<raw body>") in constant time. */
 export function signatureMatches(secret: string, timestamp: string, body: Buffer, header: string): boolean {
@@ -88,8 +90,8 @@ export function startWebhook(options: WebhookOptions) {
   let stopped = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let lastFailure: Reason | "listen-failed" | null = null;
-  // Assignments already announced as needing attention; the marketplace may redeliver the same hire.
-  const announced = new Set<string>();
+  const announce = options.announce ?? createAnnouncer(options.notifications);
+  const messages = reasonMessages(`${host}:${wantedPort}`);
   const status: WebhookStatus = { phase: "off", lastDeliveryAt: null, lastResult: null, consecutiveFailures: 0 };
 
   function report(reason: Reason | "listen-failed"): void {
@@ -98,14 +100,7 @@ export function startWebhook(options: WebhookOptions) {
     if (lastFailure === reason) return;
     lastFailure = reason;
     const count = status.consecutiveFailures > 0 ? ` (연속 실패 ${status.consecutiveFailures}회)` : "";
-    void options.notifications.send({ title: "NEAR Market webhook", body: `${reasonMessages[reason]}${count}`, key: `webhook-${reason}`, open: { type: "screen", screenId: "market" } }).catch(() => {});
-  }
-
-  function announce(assignmentId: string, phase: string): void {
-    if (announced.has(assignmentId)) return;
-    announced.add(assignmentId);
-    const body = `hire.created(${assignmentId})는 재전송해도 바뀌지 않는 상태(${phase})라 2xx로 받고 기록했습니다. NEAR Market 화면에서 확인해 주세요.`;
-    void options.notifications.send({ title: "NEAR Market webhook", body, key: `webhook-attention-${assignmentId}`, open: { type: "screen", screenId: "market" } }).catch(() => {});
+    void options.notifications.send({ title: "NEAR Market webhook", body: `${messages[reason]}${count}`, key: `webhook-${reason}`, open: { type: "screen", screenId: "market" } }).catch(() => {});
   }
 
   async function answer(request: IncomingMessage): Promise<Outcome> {

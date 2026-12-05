@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { createServer } from "node:net";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
@@ -6,7 +7,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { configSchema, type Config } from "../shared/contracts";
 import { deliverEvent, HostUnavailable, type Delivery } from "./delivery";
-import { MarketError, VaultLocked, type Assignment, type Market } from "./market-client";
+import { ModelUnavailable } from "./agent";
+import { MarketError, TokenInvalid, VaultLocked, type Assignment, type Market } from "./market-client";
 import { StateStore } from "./state";
 import { startWebhook } from "./webhook";
 
@@ -17,7 +19,7 @@ const item: Assignment = { assignment: { assignmentId, status: "in_progress" }, 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { await Promise.all(cleanups.splice(0).map((cleanup) => cleanup())); });
 
-async function scenario(overrides: { config?: Partial<Config>; readSecret?: () => Promise<string>; items?: Assignment[]; noHost?: boolean } = {}) {
+async function scenario(overrides: { config?: Partial<Config>; readSecret?: () => Promise<string>; items?: Assignment[]; noHost?: boolean; openError?: () => Error; port?: number } = {}) {
   const root = await mkdtemp(join(tmpdir(), "near-market-webhook-"));
   const store = new StateStore(root);
   let config = configSchema.parse({ enabled: true, webhookEnabled: true, ...overrides.config });
@@ -40,12 +42,13 @@ async function scenario(overrides: { config?: Partial<Config>; readSecret?: () =
     const state = await store.read("test");
     const open = async () => {
       if (overrides.noHost) throw new HostUnavailable();
+      if (overrides.openError) throw overrides.openError();
       return { market, agents, config: current, deliverable: async () => null };
     };
     return deliverEvent({ state, save: () => store.write(state), now: Date.now(), pollingEnabled: current.enabled, open }, delivery);
   }));
   const readSecret = vi.fn(overrides.readSecret ?? (async () => secret));
-  const webhook = startWebhook({ settings, notifications: { send }, deliver, readSecret, port: 0 });
+  const webhook = startWebhook({ settings, notifications: { send }, deliver, readSecret, port: overrides.port ?? 0 });
   cleanups.push(async () => { await webhook.stop(); await rm(root, { recursive: true, force: true }); });
   const port = await webhook.ready();
   return {
@@ -190,6 +193,29 @@ describe("webhook receiver", () => {
     const state = JSON.parse(await readFile(join(s.root, "state.json"), "utf8"));
     expect(state.deliveries).toEqual([expect.objectContaining({ id: headers["x-market-delivery"], pending: true })]);
     expect((await post(s.port, body, { headers })).status).toBe(200);
+  });
+
+  it("accepts with 202 pending when the model or token setting is broken but polling will pick the hire up", async () => {
+    for (const openError of [() => new ModelUnavailable(), () => new TokenInvalid()]) {
+      const s = await scenario({ openError });
+      const { body, headers } = delivery("hire.created", { assignment_id: assignmentId });
+      expect((await post(s.port, body, { headers })).status).toBe(202);
+      const state = JSON.parse(await readFile(join(s.root, "state.json"), "utf8"));
+      expect(state.deliveries).toEqual([expect.objectContaining({ pending: true })]);
+      const off = await scenario({ openError, config: { enabled: false } });
+      expect((await post(off.port, body, { headers })).status).toBeGreaterThanOrEqual(500);
+    }
+  });
+
+  it("names the address it actually tried in the listen-failure notice", async () => {
+    const blocker = createServer();
+    await new Promise<void>((resolve) => blocker.listen(0, "127.0.0.1", resolve));
+    const taken = (blocker.address() as { port: number }).port;
+    try {
+      const s = await scenario({ port: taken });
+      expect(s.port).toBeNull();
+      expect(s.send).toHaveBeenCalledWith(expect.objectContaining({ key: "webhook-listen-failed", body: expect.stringContaining(`127.0.0.1:${taken}`) }));
+    } finally { await new Promise<void>((resolve) => blocker.close(() => resolve())); }
   });
 
   it("still answers 503 without a host when polling is off, since nothing would pick the hire up", async () => {
