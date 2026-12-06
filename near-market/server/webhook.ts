@@ -3,13 +3,11 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import type { PluginServerContext, PluginSettings } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { WEBHOOK_HOST, WEBHOOK_PORT, type configSchema, type Config, type WebhookStatus } from "../shared/contracts";
+import { WEBHOOK_HOST, WEBHOOK_PORT, WEBHOOK_PREFIX, webhookPath, type configSchema, type Config, type WebhookStatus } from "../shared/contracts";
 import { createAnnouncer, type Announce } from "./attention";
 import { HostUnavailable, type Delivery, type DeliveryResult } from "./delivery";
 import { VaultLocked } from "./market-client";
 
-export { WEBHOOK_HOST, WEBHOOK_PORT };
-export const WEBHOOK_PREFIX = "/hooks/market.near.ai/";
 export const MAX_BODY_BYTES = 1024 * 1024;
 export const MAX_SKEW_SECONDS = 300;
 const LISTEN_RETRY_MS = 30_000;
@@ -92,7 +90,7 @@ export function startWebhook(options: WebhookOptions) {
   let lastFailure: Reason | "listen-failed" | null = null;
   const announce = options.announce ?? createAnnouncer(options.notifications);
   const messages = reasonMessages(`${host}:${wantedPort}`);
-  const status: WebhookStatus = { phase: "off", lastDeliveryAt: null, lastResult: null, consecutiveFailures: 0 };
+  const status: WebhookStatus = { phase: "starting", lastDeliveryAt: null, lastResult: null, consecutiveFailures: 0 };
 
   function report(reason: Reason | "listen-failed"): void {
     status.consecutiveFailures += reason === "listen-failed" ? 0 : 1;
@@ -110,7 +108,7 @@ export function startWebhook(options: WebhookOptions) {
     const document = await options.settings.read().catch(() => null);
     if (!document || document.status !== "ready") return { status: 503, reason: "settings-invalid" };
     const config = document.values;
-    if (path.slice(WEBHOOK_PREFIX.length) !== encodeURIComponent(config.handle)) return { status: 404, reason: "unknown-handle" };
+    if (path !== webhookPath(config.handle)) return { status: 404, reason: "unknown-handle" };
     if (request.method !== "POST") return { status: 405, reason: "method" };
     if (body === null) return { status: 413, reason: "too-large" };
     const timestamp = single(request.headers["x-market-timestamp"]);
@@ -185,7 +183,10 @@ export function startWebhook(options: WebhookOptions) {
       if (retry) { clearTimeout(retry); retry = undefined; }
       const document = await options.settings.read().catch(() => null);
       const wanted = !stopped && document?.status === "ready" && document.values.webhookEnabled;
-      if (!wanted) { await close(); status.phase = document && document.status !== "ready" ? "invalid-settings" : "off"; }
+      if (!wanted) {
+        await close();
+        status.phase = stopped ? "off" : !document ? "status-unavailable" : document.status === "invalid" ? "invalid-settings" : "off";
+      }
       else if (!server) await listen();
       return server ? (server.address() as AddressInfo).port : null;
     });

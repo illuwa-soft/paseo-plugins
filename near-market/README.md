@@ -2,7 +2,9 @@
 
 A trusted Paseo plugin that polls assignments and, when enabled, receives signed market webhooks, without calling an LLM on polling or submission retries. The default interval is 300 seconds; Codex and mode `auto` are defaults.
 
-Open NEAR Market from the sidebar header row (Store icon; its badge shows the worker phase), the Command Center, or Settings. Any of these, the sidebar row included, provides the SDK host connection after daemon startup. Settings contain the handle, Bitwarden folder (default `env/near_market/illuwa-soft`) and item name, provider, optional model, mode and polling interval. An empty model resolves the provider's selectable default before any assignment intent is written; unavailable defaults stop the poll and send a notification. Tokens stay in the host's unlocked `rbw` vault, never in client settings.
+Open NEAR Market from the sidebar header row (Store icon), the Command Center, or Settings. The sidebar dot is green when the webhook listener is up and the latest poll succeeded, red when both channels failed or are off, and orange in other cases or when status is unavailable. The screen shows each channel's state and endpoints, and each assigned row can open its own Paseo agent.
+
+The sidebar row and the screen provide the SDK host connection after daemon startup. Settings contain the handle, Bitwarden folder (default `env/near_market/illuwa-soft`) and item name, provider, optional model, mode and polling interval. An empty model resolves the provider's selectable default before any assignment intent is written; unavailable defaults stop the poll and send a notification. Tokens stay in the host's unlocked `rbw` vault, never in client settings.
 
 State lives in `$PASEO_HOME/plugin-data/near-market/state.json`. Writes use an exclusive directory lock, file fsync, atomic rename and directory fsync. Interrupted intents and failed agent creation become `uncertain`; they never recreate an agent automatically. Competition assignments are blocked.
 

@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { z } from "zod";
-import type { Config } from "../shared/contracts";
+import { ASSIGNMENTS_PAGE_SIZE, assignmentsPagePath, MARKET_API_BASE, type Config } from "../shared/contracts";
 
 const run = promisify(execFile);
 const itemSchema = z.object({
@@ -71,7 +71,7 @@ export class MarketClient implements Market {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 30_000);
     try {
-    const response = await this.request(`https://market.near.ai/v1/${path}`, {
+    const response = await this.request(`${MARKET_API_BASE}${path}`, {
       method: body === undefined ? "GET" : "POST", redirect: "error", signal: controller.signal,
       headers: { Authorization: `Bearer ${this.token}`, "Content-Type": "application/json" },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -85,10 +85,10 @@ export class MarketClient implements Market {
   }
   async assignments(): Promise<Assignment[]> {
     const items: Assignment[] = [];
-    for (let offset = 0; ; offset += 100) {
-      const page = z.object({ assignments: z.array(itemSchema) }).parse(await this.call(`agents/me/assignments?status=all&limit=100&offset=${offset}`));
+    for (let offset = 0; ; offset += ASSIGNMENTS_PAGE_SIZE) {
+      const page = z.object({ assignments: z.array(itemSchema) }).parse(await this.call(assignmentsPagePath(offset)));
       items.push(...page.assignments);
-      if (page.assignments.length < 100) return items;
+      if (page.assignments.length < ASSIGNMENTS_PAGE_SIZE) return items;
     }
   }
   async start(id: string): Promise<void> { await this.call(`assignments/${id}/start`, {}); }

@@ -7,6 +7,16 @@ function client(...bodies: unknown[]) {
   return { request, market: new MarketClient("aat_test", request as unknown as typeof fetch) };
 }
 
+it("polls the first and subsequent pages at their exact URLs", async () => {
+  const item = { assignment: { assignmentId: id, status: "in_progress" }, job: { title: "t", description: "d", jobKind: "first_hire" } };
+  const { request, market } = client({ assignments: Array.from({ length: 100 }, () => item) }, { assignments: [item] });
+  expect(await market.assignments()).toHaveLength(101);
+  expect(request.mock.calls.map(([url, init]) => [url, init.method])).toEqual([
+    ["https://market.near.ai/v1/agents/me/assignments?status=all&limit=100&offset=0", "GET"],
+    ["https://market.near.ai/v1/agents/me/assignments?status=all&limit=100&offset=100", "GET"],
+  ]);
+});
+
 describe("market client rework calls", () => {
   it("uses the original clientRequestId for round 1 and a per-round one afterwards", async () => {
     const { request, market } = client({}, {});
