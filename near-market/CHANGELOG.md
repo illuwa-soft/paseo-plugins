@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.0]
+
+- Show both channel states in a sidebar dot and show the webhook and polling URLs alongside their latest results and timestamps.
+- Open an assignment's Paseo agent directly from its row when an agent has been assigned.
+
 ## [0.3.0]
 
 - Handle change requests and dispute redos. A submitted assignment back in progress with a deliverable URL starts the next round: with `submittedAt` set it is a rework that sends the buyer's messages after the last submission, read from the assignment thread, up to 20 pages of 100 messages (any sender other than the assignment's `workerAgentId`, since both sides share an account in a Test run) and marked untrusted, to the existing worker agent as a follow-up; with `submittedAt` null it is a redo of the original brief and notifies the user. An assignment never seen before takes the same path through a per-round agent (`near-market:<id>:r<N>`); competitions stay blocked.

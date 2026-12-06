@@ -19,7 +19,7 @@ const item: Assignment = { assignment: { assignmentId, status: "in_progress" }, 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { await Promise.all(cleanups.splice(0).map((cleanup) => cleanup())); });
 
-async function scenario(overrides: { config?: Partial<Config>; readSecret?: () => Promise<string>; items?: Assignment[]; noHost?: boolean; openError?: () => Error; port?: number } = {}) {
+async function scenario(overrides: { config?: Partial<Config>; readSecret?: () => Promise<string>; items?: Assignment[]; noHost?: boolean; openError?: () => Error; port?: number; settingsError?: Error } = {}) {
   const root = await mkdtemp(join(tmpdir(), "near-market-webhook-"));
   const store = new StateStore(root);
   let config = configSchema.parse({ enabled: true, webhookEnabled: true, ...overrides.config });
@@ -27,7 +27,10 @@ async function scenario(overrides: { config?: Partial<Config>; readSecret?: () =
   const document = (): Document => ({ status: "ready", revision: "1", values: config });
   const listeners: ((state: Document) => unknown)[] = [];
   const settings = {
-    read: vi.fn(async () => document()),
+    read: vi.fn(async () => {
+      if (overrides.settingsError) throw overrides.settingsError;
+      return document();
+    }),
     subscribe: (listener: (state: Document) => unknown) => { listeners.push(listener); return () => {}; },
   };
   const send = vi.fn().mockResolvedValue({ status: "sent", notificationId: "n" });
@@ -261,6 +264,12 @@ describe("webhook receiver", () => {
     expect((await post(s.port, big, { headers: { "x-market-delivery": "66666666-6666-4666-8666-666666666666", "x-market-timestamp": String(timestamp), "x-market-signature": sign(big, timestamp) } })).status).toBe(413);
     expect((await post(s.port, "", { method: "GET" })).status).toBe(405);
     expect(s.deliver).not.toHaveBeenCalled();
+  });
+
+  it("reports a failed settings read as unavailable", async () => {
+    const s = await scenario({ settingsError: new Error("settings unavailable") });
+    expect(s.port).toBeNull();
+    expect(s.webhook.status().phase).toBe("status-unavailable");
   });
 
   it("listens only while webhookEnabled is on, on loopback", async () => {

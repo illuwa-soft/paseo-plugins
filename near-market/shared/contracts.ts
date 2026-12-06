@@ -4,6 +4,18 @@ import { z } from "zod";
 // The webhook listener's loopback address; the settings label and the server share it.
 export const WEBHOOK_HOST = "127.0.0.1";
 export const WEBHOOK_PORT = 8787;
+export const WEBHOOK_PREFIX = "/hooks/market.near.ai/";
+export const WEBHOOK_PUBLIC_ORIGIN = "https://paseo.illuwa.click";
+export const MARKET_API_BASE = "https://market.near.ai/v1/";
+export const ASSIGNMENTS_PAGE_SIZE = 100;
+
+export function webhookPath(handle: string): string {
+  return WEBHOOK_PREFIX + encodeURIComponent(handle);
+}
+
+export function assignmentsPagePath(offset: number): string {
+  return `agents/me/assignments?status=all&limit=${ASSIGNMENTS_PAGE_SIZE}&offset=${offset}`;
+}
 
 export const configSchema = z.object({
   enabled: z.boolean().default(false),
