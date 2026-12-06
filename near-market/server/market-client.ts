@@ -10,14 +10,19 @@ const itemSchema = z.object({
     // Set by the last submission; still set after a change request, null after a dispute redo.
     submittedAt: z.string().nullable().optional(),
     slaDeadlineAt: z.string().nullable().optional(),
+    // The market agent id of this worker; thread messages from any other sender are the buyer's.
+    workerAgentId: z.string().nullable().optional(),
+    // Moves on every assignment change, including a change request or a dispute redo.
+    updatedAt: z.string().nullable().optional(),
   }),
   job: z.object({ title: z.string(), description: z.string(), jobKind: z.string() }),
   // The body holds the first 4,000 characters; truncated says the thread has the rest.
   latestMessage: z.object({ senderSide: z.string().optional(), body: z.string(), truncated: z.boolean().optional(), createdAt: z.string().optional() }).nullable().optional(),
 });
 export type Assignment = z.infer<typeof itemSchema>;
-// The thread message shape is not documented; only these fields are read and the rest is dropped.
-const threadMessageSchema = z.object({ senderSide: z.string(), body: z.string(), createdAt: z.string() });
+// Thread messages carry no senderSide, and in a Test run both sides share one account, so the
+// sender is told apart by its market agent id. Only these fields are kept; extra keys are dropped.
+const threadMessageSchema = z.object({ messageId: z.string().optional(), senderAgentId: z.string().nullable().optional(), body: z.string(), createdAt: z.string() });
 export type ThreadMessage = z.infer<typeof threadMessageSchema>;
 export interface Market {
   assignments(): Promise<Assignment[]>;
@@ -91,9 +96,9 @@ export class MarketClient implements Market {
   async messages(id: string): Promise<ThreadMessage[]> {
     const messages: ThreadMessage[] = [];
     for (let offset = 0; ; offset += 100) {
-      const page = z.object({ messages: z.array(threadMessageSchema) }).parse(await this.call(`assignments/${id}/messages?limit=100&offset=${offset}`));
+      const page = z.object({ messages: z.array(threadMessageSchema), total: z.number().int().nonnegative().optional() }).parse(await this.call(`assignments/${id}/messages?limit=100&offset=${offset}`));
       messages.push(...page.messages);
-      if (page.messages.length < 100) return messages;
+      if (page.messages.length < 100 || (page.total !== undefined && offset + page.messages.length >= page.total)) return messages;
     }
   }
   async submit(id: string, markdown: string): Promise<void> {

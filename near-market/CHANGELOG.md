@@ -2,8 +2,8 @@
 
 ## [0.3.0]
 
-- Handle change requests and dispute redos. A submitted assignment back in progress with a deliverable URL starts the next round: with `submittedAt` set it is a rework that sends the buyer's messages after the last submission, read in full from the assignment thread and marked untrusted, to the existing worker agent as a follow-up; with `submittedAt` null it is a redo of the original brief and notifies the user. An assignment never seen before takes the same path through a per-round agent (`near-market:<id>:r<N>`); competitions stay blocked.
-- Write each round to its own file (`<id>.md`, then `<id>.r<N>.md`) and post its start notice with a per-round `clientRequestId`, so an earlier round's file is never resubmitted. Rows saved without a round count as round 1.
+- Handle change requests and dispute redos. A submitted assignment back in progress with a deliverable URL starts the next round: with `submittedAt` set it is a rework that sends the buyer's messages after the last submission, read in full from the assignment thread (any sender other than the assignment's `workerAgentId`, since both sides share an account in a Test run) and marked untrusted, to the existing worker agent as a follow-up; with `submittedAt` null it is a redo of the original brief and notifies the user. An assignment never seen before takes the same path through a per-round agent (`near-market:<id>:r<N>`); competitions stay blocked.
+- Write each round to its own file (`<id>.md`, then `<id>.r<N>.md`) and post its start notice with a per-round `clientRequestId`, so an earlier round's file is never resubmitted. Rows saved without a round count as round 1. A round reopens only when the assignment's `updatedAt` is later than this host's own submission time, so a listing fetched before that submission cannot start another round.
 - Block an assignment and notify once a fourth rework request arrives (more than 3 rework rounds; redos count too).
 - Wake polling at once on `hire.changes_requested`, and on `message.created` for a known assignment, instead of only recording the delivery.
 

@@ -59,7 +59,8 @@ async function feedback(market: Market, item: Assignment): Promise<string[]> {
   // The listing's latest message is cut at 4,000 characters, so the full thread is always read.
   const thread = await market.messages(item.assignment.assignmentId);
   return thread
-    .filter((message) => message.senderSide === "buyer" && Date.parse(message.createdAt) > since)
+    // Anything not sent by this worker's market agent is the buyer's; accounts can match in a Test run.
+    .filter((message) => (!message.senderAgentId || message.senderAgentId !== item.assignment.workerAgentId) && Date.parse(message.createdAt) > since)
     .sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt))
     .map((message) => message.body);
 }
@@ -81,7 +82,9 @@ export async function processAssignment(input: {
   const deliverableUrl = item.assignment.deliverableUrl ?? null;
   // Back in progress after a delivery: the buyer asked for changes, or a dispute ordered a redo.
   // A row never seen here takes the same path; a competition stays blocked.
-  const reopened = deliverableUrl !== null && (row ? row.phase === "submitted" : item.job.jobKind !== "competition");
+  // A listing not updated since our own submission predates it and cannot reopen the assignment.
+  const fresh = row?.submittedAt === undefined || Date.parse(item.assignment.updatedAt ?? "") > row.submittedAt;
+  const reopened = deliverableUrl !== null && (row ? row.phase === "submitted" && fresh : item.job.jobKind !== "competition");
   if (row && !reopened && ["uncertain", "blocked", "submitted"].includes(row.phase)) return;
   if (row && row.nextAttemptAt > now) return;
   if (reopened) {
@@ -145,6 +148,7 @@ export async function processAssignment(input: {
     if (row.phase === "submitting" && row.markdown !== undefined) {
       await market.submit(id, row.markdown);
       row.phase = "submitted";
+      row.submittedAt = now;
       delete row.markdown;
       row.attempts = 0;
       row.nextAttemptAt = 0;

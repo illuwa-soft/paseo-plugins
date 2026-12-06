@@ -11,6 +11,8 @@ const rowSchema = z.object({
   markdown: z.string().optional(),
   // The delivery round: 1 for the first hire, then one more per rework or dispute redo. Missing means 1.
   round: z.number().int().positive().optional(),
+  // This host's clock when the round was submitted; a market listing not updated since then is stale.
+  submittedAt: z.number().optional(),
 });
 const deliverySchema = z.object({
   id: z.string().max(128),
