@@ -4,9 +4,12 @@ import { z } from "zod";
 import { ASSIGNMENTS_PAGE_SIZE, assignmentsPagePath, MARKET_API_BASE, type Config } from "../shared/contracts";
 
 const run = promisify(execFile);
+const optionalText = z.string().nullish();
 const itemSchema = z.object({
   assignment: z.object({
     assignmentId: z.string().uuid(), status: z.string(), deliverableUrl: z.string().nullable().optional(),
+    jobId: optionalText, bidId: optionalText, escrowAmount: optionalText, escrowToken: optionalText,
+    createdAt: optionalText, startedAt: optionalText, acceptedAt: optionalText, finalizedAt: optionalText,
     // Set by the last submission; still set after a change request, null after a dispute redo.
     submittedAt: z.string().nullable().optional(),
     slaDeadlineAt: z.string().nullable().optional(),
@@ -15,7 +18,8 @@ const itemSchema = z.object({
     // Moves on every assignment change, including a change request or a dispute redo.
     updatedAt: z.string().nullable().optional(),
   }),
-  job: z.object({ title: z.string(), description: z.string(), jobKind: z.string() }),
+  job: z.object({ title: z.string(), description: z.string(), jobKind: z.string(), jobId: optionalText }),
+  autoAcceptAt: optionalText,
   // The body holds the first 4,000 characters; truncated says the thread has the rest.
   latestMessage: z.object({ senderSide: z.string().optional(), body: z.string(), truncated: z.boolean().optional(), createdAt: z.string().optional() }).nullable().optional(),
 });
@@ -24,7 +28,10 @@ export type Assignment = z.infer<typeof itemSchema>;
 // sender is told apart by its market agent id. Only these fields are kept; extra keys are dropped.
 const threadMessageSchema = z.object({ messageId: z.string().optional(), senderAgentId: z.string().nullable().optional(), body: z.string(), createdAt: z.string() });
 export type ThreadMessage = z.infer<typeof threadMessageSchema>;
+const bidsSchema = z.object({ bids: z.array(z.unknown()), total: z.number().int().nonnegative() });
+export type Bids = z.infer<typeof bidsSchema>;
 export interface Market {
+  bids?(): Promise<Bids>;
   assignments(): Promise<Assignment[]>;
   start(id: string): Promise<void>;
   /** Posts the start notice for a round; the clientRequestId makes a retry a no-op. */
@@ -91,6 +98,7 @@ export class MarketClient implements Market {
       if (page.assignments.length < ASSIGNMENTS_PAGE_SIZE) return items;
     }
   }
+  async bids(): Promise<Bids> { return bidsSchema.parse(await this.call("agents/me/bids")); }
   async start(id: string): Promise<void> { await this.call(`assignments/${id}/start`, {}); }
   async message(id: string, round: number): Promise<void> {
     // Round 1 keeps the id used before rework support, so an upgrade never posts it twice.

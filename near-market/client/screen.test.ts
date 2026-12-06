@@ -1,76 +1,67 @@
 import { isValidElement, type ReactElement } from "react";
 import { expect, it, vi } from "vitest";
 import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { configSchema, type Status } from "../shared/contracts";
+import { readDashboard, type Dashboard, type JobStatus } from "../shared/contracts";
 import { MarketScreen } from "./screen";
 
-const mocks = vi.hoisted(() => ({ useSettings: vi.fn(), useMarketStatus: vi.fn() }));
-vi.mock("@getpaseo/plugin/client", () => ({ useSettings: mocks.useSettings }));
-vi.mock("./status", async (importOriginal) => ({
-  ...await importOriginal<typeof import("./status")>(),
-  useMarketStatus: mocks.useMarketStatus,
-}));
+const mocks = vi.hoisted(() => ({ data: undefined as Dashboard | undefined, read: vi.fn() }));
+vi.mock("react", async (original) => ({ ...await original<typeof import("react")>(), useState: (initial: unknown) => [typeof initial === "function" ? initial() : initial, vi.fn()] }));
+vi.mock("@getpaseo/plugin/client", () => ({ useRpc: (contract: unknown) => contract === readDashboard ? mocks.read : vi.fn() }));
+vi.mock("@tanstack/react-query", () => ({ useQuery: () => ({ data: mocks.data, refetch: vi.fn() }) }));
 vi.mock("react-native", () => ({ Text: "Text", View: "View", Pressable: "Pressable" }));
-vi.mock("@getpaseo/plugin/client/ui", () => ({
-  ScrollView: "ScrollView", SettingsAction: "SettingsAction", SettingsCard: "SettingsCard",
-  SettingsInput: "SettingsInput", SettingsSection: "SettingsSection", SettingsSwitch: "SettingsSwitch",
-}));
+vi.mock("@getpaseo/plugin/client/ui", () => ({ ScrollView: "ScrollView" }));
 
-type ElementProps = {
-  children?: unknown;
-  accessibilityRole?: string;
-  onPress?: () => void;
-  url?: string | null;
-  style?: { flexDirection?: string };
-};
-
-function elements(node: unknown): ReactElement<ElementProps>[] {
+type Props = { children?: unknown; title?: string; session?: () => void; market?: () => void; disabled?: boolean; compact?: boolean; onSelect?: () => void; onPress?: () => void; selected?: boolean; primary?: boolean; profile?: { handle: string } };
+function elements(node: unknown): ReactElement<Props>[] {
   if (Array.isArray(node)) return node.flatMap(elements);
-  if (!isValidElement<ElementProps>(node)) return [];
+  if (!isValidElement<Props>(node)) return [];
   return [node, ...elements(node.props.children)];
 }
-
-function screen(compact: boolean, navigation: PluginSurfaceProps["navigation"], statusError = false) {
-  const status: Status = {
-    phase: "polling", lastPollAt: 100, nextPollAt: 200,
-    assignments: [
-      { id: "assignment-1", agentId: "agent-1", phase: "active", attempts: 0, nextAttemptAt: 0 },
-      { id: "assignment-2", agentId: null, phase: "uncertain", attempts: 1, nextAttemptAt: 0 },
-      { id: "assignment-3", agentId: "agent-3", phase: "active", attempts: 0, nextAttemptAt: 0 },
-    ],
+function screen(compact: boolean, navigation?: PluginSurfaceProps["navigation"], hostId = "host", multiple = false) {
+  const job: JobStatus = {
+    id: "job", jobId: "job", assignmentId: "assignment", title: "작업", amount: null, bid: null, result: "assigned", state: "in_progress",
+    group: "progress", round: 1, changes: 0, testRun: true, autoAcceptAt: null, agentId: "agent-1", workspaceId: "ws_1",
+    canRework: false, history: [],
   };
-  mocks.useMarketStatus.mockReturnValue(statusError ? { isError: true } : { data: status, isError: false });
-  mocks.useSettings.mockReturnValue({ status: "ready", values: configSchema.parse({ handle: "another-team" }), revision: "1" });
+  mocks.data = { profiles: [{
+    handle: "illuwa-soft", category: "", phase: "polling", lastPollAt: null, nextPollAt: null, querying: false,
+    connection: "connected", openBids: 0, workspaceId: "ws_1", jobs: [job, { ...job, id: "second", agentId: null }],
+  }] };
+  if (multiple) mocks.data.profiles.push({ ...mocks.data.profiles[0]!, handle: "second-profile" });
   return elements(MarketScreen({
-    host: { id: "host", label: "Host" },
+    host: { id: hostId, label: "Host" },
     theme: { colors: {} } as PluginSurfaceProps["theme"],
     layout: { compact, platform: "web" },
     ...(navigation && { navigation }),
   }));
 }
-
-it("opens each assigned row's own agent and provides no action for the unassigned row", () => {
+it("opens the assignment agent through the host navigation SDK", () => {
   const openAgent = vi.fn();
-  const buttons = screen(false, { openAgent, openWorkspace: vi.fn() })
-    .filter(({ props }) => props.accessibilityRole === "button");
-  expect(buttons).toHaveLength(2);
-  buttons.forEach(({ props }) => props.onPress?.());
-  expect(openAgent.mock.calls).toEqual([[{ agentId: "agent-1" }], [{ agentId: "agent-3" }]]);
-  expect(screen(false, undefined).some(({ props }) => props.accessibilityRole === "button")).toBe(false);
+  const rows = screen(false, { openAgent, openWorkspace: vi.fn() }).filter(({ props }) => "session" in props);
+  expect(rows).toHaveLength(2);
+  rows[0]?.props.session?.();
+  expect(openAgent).toHaveBeenCalledExactlyOnceWith({ agentId: "agent-1", serverId: "host" });
+  expect(rows[1]?.props.session).toBeUndefined();
+});
+it("exposes the Market browser action only when the SDK supports it", () => {
+  expect(screen(false).some(({ props }) => props.market)).toBe(false);
+  const openBrowser = vi.fn();
+  const row = screen(true, { openAgent: vi.fn(), openWorkspace: vi.fn(), openBrowser }).find(({ props }) => props.market);
+  expect(row?.props.compact).toBe(true);
+  row?.props.market?.();
+  expect(openBrowser).toHaveBeenCalledWith({ workspaceId: "ws_1", serverId: "host", url: "https://market.near.ai/hiring/jobs/job" });
 });
 
-it.each([[false, "row"], [true, "column"]] as const)("shows both channels and endpoint URLs with compact=%s", (compact, direction) => {
-  const nodes = screen(compact, undefined);
-  expect(nodes.some(({ props }) => props.style?.flexDirection === direction)).toBe(true);
-  expect(nodes.flatMap(({ props }) => props.url ?? [])).toEqual([
-    "https://paseo.illuwa.click/hooks/market.near.ai/another-team",
-    "http://127.0.0.1:8787/hooks/market.near.ai/another-team",
-    "https://market.near.ai/v1/agents/me/assignments?status=all&limit=100&offset=0",
-  ]);
-});
-
-it("identifies unknown history when the first status read fails", () => {
-  const values = screen(false, undefined, true).flatMap(({ props }) => props.children);
-  expect(values.filter((value) => value === "미확인")).toHaveLength(4);
-  expect(values).not.toContain("아직 없음");
+it("restores profile and filter after a screen remount, separately for each host", () => {
+  const host = "selection-host";
+  screen(false, undefined, host, true).find(({ props }) => props.profile?.handle === "second-profile")?.props.onSelect?.();
+  const returned = screen(false, undefined, host, true);
+  expect(returned.find(({ props }) => props.profile?.handle === "second-profile")?.props.selected).toBe(true);
+  returned.find(({ props }) => props.title === "진행 중")?.props.onPress?.();
+  const filtered = screen(false, undefined, host, true);
+  expect(filtered.find(({ props }) => props.title === "진행 중")?.props.primary).toBe(true);
+  expect(filtered.find(({ props }) => props.profile?.handle === "second-profile")?.props.selected).toBe(true);
+  const otherHost = screen(false, undefined, "other-host", true);
+  expect(otherHost.find(({ props }) => props.title === "전체")?.props.primary).toBe(true);
+  expect(otherHost.find(({ props }) => props.profile?.handle === "illuwa-soft")?.props.selected).toBe(true);
 });

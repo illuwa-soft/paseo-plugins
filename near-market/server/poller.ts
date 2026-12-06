@@ -1,12 +1,14 @@
+import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { preferences, type Config, type Status } from "../shared/contracts";
+import { preferences, type Config, type ProfileStatus, type Status } from "../shared/contracts";
 import { assignmentAgents, ModelUnavailable, resolveModel, type Host } from "./agent";
 import { processAssignment, readDeliverable, type Agents } from "./assignment";
 import { createAnnouncer, createReworkAnnouncer } from "./attention";
 import { deliverEvent, HostUnavailable, oldestPending, settlePending, type Delivery, type DeliveryResult, type Worker } from "./delivery";
-import { MarketClient, readToken, VaultLocked, MarketError, type Market } from "./market-client";
+import { MarketClient, readToken, VaultLocked, MarketError, type Assignment, type Bids, type Market } from "./market-client";
+import { observeJob, projectJobs } from "./jobs";
 import { StateStore, type State } from "./state";
 
 /** A webhook hire left pending this long without polling finishing it notifies the user. */
@@ -22,13 +24,24 @@ const defaultDeps: PollerDeps = {
   agents: assignmentAgents,
 };
 
-export function startPoller(server: PluginServerContext, deps: PollerDeps = defaultDeps) {
-  const settings = server.registerSettings(preferences);
-  const store = new StateStore(join(process.env.PASEO_HOME ?? join(homedir(), ".paseo"), "plugin-data", "near-market"));
+export const workerRoot = () => join(process.env.PASEO_HOME ?? join(homedir(), ".paseo"), "plugin-data", "near-market");
+
+export function startPoller(server: PluginServerContext, deps: PollerDeps = defaultDeps, options?: {
+  settings: Pick<ReturnType<typeof server.registerSettings<typeof preferences.schema>>, "read" | "subscribe">;
+  root: string;
+}) {
+  const settings = options?.settings ?? server.registerSettings(preferences);
+  const store = new StateStore(options?.root ?? workerRoot());
   let host: Host | null = null;
+  const reworking = new Set<string>();
   let stopped = false;
   let busy = false;
   let again = false;
+  let requested = false;
+  let connection: ProfileStatus["connection"] = null;
+  let workspaceId: string | null = null;
+  let snapshot: Pick<ProfileStatus, "jobs" | "openBids"> = { jobs: [], openBids: null };
+  let pair: { items: Assignment[]; bids: Bids } | undefined;
   let failures = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let turnTimer: ReturnType<typeof setTimeout> | undefined;
@@ -48,11 +61,11 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
   function remember(state: State): void {
     status.assignments = Object.entries(state.rows).map(([id, row]) => ({ id, phase: row.phase, agentId: row.agentId, attempts: row.attempts, nextAttemptAt: row.nextAttemptAt }));
   }
-  async function open(config: Config): Promise<Worker> {
+  async function open(config: Config, existingMarket?: Market): Promise<Worker> {
     if (!host) throw new HostUnavailable();
     const currentHost = host;
     const resolvedConfig = { ...config, model: await resolveModel(currentHost.providers, config.provider, config.model, store.root) };
-    const market = await deps.market(config);
+    const market = existingMarket ?? await deps.market(config);
     return { market, agents: deps.agents(currentHost, store.root), config: resolvedConfig, deliverable: (id, round) => readDeliverable(store.root, id, round) };
   }
   // Reads without the lock: StateStore.write renames atomically, and this only decides a notification.
@@ -65,43 +78,74 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
     pendingNoticed = stale;
   }
 
+  async function publish(config: Config, data: NonNullable<typeof pair>): Promise<void> {
+    const state = await store.read(config.handle);
+    const next = projectJobs(data.items, data.bids, state);
+    const current = host;
+    if (current?.agents) {
+      await Promise.all(next.jobs.map(async (job) => {
+        if (!job.agentId) return;
+        const agent = await current.agents.ref(job.agentId).refresh().catch(() => null);
+        job.workspaceId = agent?.agent.workspaceId ?? null;
+      }));
+      workspaceId = next.jobs.find((job) => job.workspaceId)?.workspaceId ?? workspaceId;
+    }
+    pair = data;
+    snapshot = next;
+    connection = "connected";
+  }
+
   async function tick(): Promise<void> {
     if (stopped || busy) return;
     busy = true;
     again = false;
+    const manual = requested;
+    requested = false;
     let delay = 300_000;
     try {
       const document = await settings.read();
       if (document.status !== "ready") { status.phase = "invalid-settings"; return; }
       const config: Config = document.values;
       delay = config.pollSeconds * 1000;
-      if (!config.enabled) { status.phase = "disabled"; return; }
+      if (!config.enabled && !manual) { status.phase = "disabled"; return; }
       if (config.webhookEnabled) await noticePending(config);
       // open() is the one place that checks the host and resolves the model and token from this config.
-      const worker = await open(config);
-      const items = await worker.market.assignments();
-      status.lastPollAt = Date.now();
+      const worker = config.enabled && !manual ? await open(config) : null;
+      const market = worker?.market ?? await deps.market(config);
+      const bidFetch = market.bids ? market.bids().catch(() => null) : Promise.resolve({ bids: [], total: 0 });
+      const [items, bids] = await Promise.all([market.assignments(), bidFetch]);
+      const processor = worker ?? (config.enabled ? await open(config, market).catch(() => null) : null);
       // One lock per assignment, so a webhook delivery waits for at most one assignment, not a whole poll.
       for (const item of items) {
         if (stopped) break;
         await serial(() => store.locked(async () => {
           const state = await store.read(account(config));
-          await processAssignment({ item, state, config: worker.config, market: worker.market, agents: worker.agents, save: () => store.write(state), deliverable: worker.deliverable, now: Date.now(), notice });
+          const previous = state.rows[item.assignment.assignmentId];
+          let changed = observeJob(item, state, previous);
+          const save = async () => { await store.write(state); changed = false; };
+          if (processor) await processAssignment({ item, state, config: processor.config, market, agents: processor.agents, save, deliverable: processor.deliverable, now: Date.now(), notice });
+          if (changed) await save();
           remember(state);
         }));
       }
       const inProgress = new Set(items.filter((item) => item.assignment.status === "in_progress").map((item) => item.assignment.assignmentId));
-      await serial(() => store.locked(async () => {
+      if (!stopped && processor) await serial(() => store.locked(async () => {
         const state = await store.read(account(config));
         const settled = settlePending(state, inProgress);
         if (settled.changed) await store.write(state);
         remember(state);
         settled.terminal.forEach(({ assignmentId, phase }) => announce(assignmentId, phase));
       }));
+      if (stopped) return;
+      if (bids === null) throw new Error("market_bids_unavailable");
+      if (!stopped) await publish(config, { items, bids });
+      status.lastPollAt = Date.now();
       failures = 0;
-      status.phase = "polling";
+      status.phase = config.enabled ? "polling" : "disabled";
     } catch (error) {
       if (error instanceof HostUnavailable) { status.phase = "waiting-for-host"; return; }
+      if (error instanceof VaultLocked) connection = "vault-locked";
+      else if (!(error instanceof ModelUnavailable)) connection = "poll-failed";
       failures += 1;
       const previousPhase = status.phase;
       status.phase = error instanceof VaultLocked ? "vault-locked" : error instanceof ModelUnavailable ? "model-unavailable" : "poll-failed";
@@ -164,6 +208,45 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
     remember: adopt,
     announce,
     status() { return status; },
+    query() {
+      if (requested || stopped) return;
+      requested = true;
+      wake();
+    },
+    dashboard(config: Config): ProfileStatus {
+      return { ...status, ...snapshot, handle: config.handle, category: config.category ?? "", connection, querying: busy || requested,
+        nextPollAt: config.enabled ? status.nextPollAt : null, workspaceId };
+    },
+    async browserWorkspace(): Promise<string | null> {
+      if (workspaceId) return workspaceId;
+      if (!host) return null;
+      await mkdir(store.root, { recursive: true, mode: 0o700 });
+      workspaceId = (await host.workspaces.open(store.root)).id;
+      return workspaceId;
+    },
+    async rework(config: Config, id: string): Promise<boolean> {
+      if (reworking.has(id)) return false;
+      reworking.add(id);
+      try { return await rework(config, id); }
+      finally { reworking.delete(id); }
+    },
     stop() { stopped = true; if (timer) clearTimeout(timer); if (turnTimer) clearTimeout(turnTimer); unsubscribe(); off.forEach((cleanup) => cleanup()); },
   };
+
+  async function rework(config: Config, id: string): Promise<boolean> {
+    const worker = await open(config);
+    const item = (await worker.market.assignments()).find(({ assignment }) => assignment.assignmentId === id);
+    if (!item || item.assignment.status !== "in_progress") return false;
+    const started = await serial(() => store.locked(async () => {
+      const state = await store.read(account(config));
+      const row = state.rows[id];
+      if (row?.phase !== "blocked" && row?.phase !== "uncertain") return false;
+      const previous = JSON.stringify(row);
+      await processAssignment({ item, state, config: worker.config, market: worker.market, agents: worker.agents, save: () => store.write(state), deliverable: worker.deliverable, now: Date.now(), notice, manual: true });
+      remember(state);
+      return JSON.stringify(state.rows[id]) !== previous;
+    }));
+    if (started && pair && !busy) await publish(config, pair);
+    return started;
+  }
 }

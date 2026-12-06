@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0]
+
+- 에이전트 프로필별로 연결 상태와 배정·입찰을 표시하고, 프로필별 또는 전체 조회를 즉시 요청할 수 있습니다.
+- 잡별로 입찰 결과, 현재 상태, 진행 이력과 Paseo 세션·브라우저 버튼을 표시합니다.
+- 재작업 또는 수정 요청이 중단되면 해당 회차의 재작업을 요청할 수 있습니다.
+- 프로필별로 폴링, 웹훅 경로, 상태를 분리합니다. 기존 단일 프로필 설정과 상태 파일을 계속 읽습니다.
+
 ## [0.4.0]
 
 - Show both channel states in a sidebar dot and show the webhook and polling URLs alongside their latest results and timestamps.

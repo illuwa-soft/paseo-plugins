@@ -3,6 +3,7 @@ import { MAX_REWORK_ROUNDS, processAssignment, type Rework } from "./assignment"
 import { configSchema, type Config } from "../shared/contracts";
 import { MarketError, type Assignment, type Market, type ThreadMessage } from "./market-client";
 import type { Row, State } from "./state";
+import { observeJob, projectJobs } from "./jobs";
 
 const id = "11111111-1111-4111-8111-111111111111";
 const item: Assignment = { assignment: { assignmentId: id, status: "in_progress" }, job: { title: "Draft", description: "Answer", jobKind: "first_hire" } };
@@ -10,7 +11,7 @@ function scenario() {
   const state: State = { version: 1, account: "test", rows: {} };
   const events: string[] = [];
   const market: Market = { assignments: async () => [item], start: vi.fn(async () => { events.push("start"); }), message: vi.fn(async () => { events.push("message"); }), messages: vi.fn(async (): Promise<ThreadMessage[]> => []), submit: vi.fn(async () => { events.push("submit"); }) };
-  const agents = { create: vi.fn(async (_item: Assignment, _config: Config, _rework?: Rework) => { events.push("create"); return "worker"; }), send: vi.fn(async (_agentId: string, _item: Assignment, _rework: Rework) => { events.push("send"); }), idle: vi.fn(async () => true) };
+  const agents = { create: vi.fn(async (_item: Assignment, _config: Config, _rework?: Rework) => { events.push("create"); return "worker"; }), send: vi.fn(async (_agentId: string, _item: Assignment, _rework: Rework) => { events.push("send"); }), idle: vi.fn(async () => true), received: vi.fn(async () => false) };
   const input = { item, state, config: configSchema.parse({}), market, agents, save: vi.fn(async () => { events.push(state.rows[id]?.phase ?? "missing"); }), deliverable: vi.fn(async (_id: string, _round: number): Promise<string | null> => "# Result"), notice: vi.fn(), now: 1000 };
   return { input, events };
 }
@@ -24,6 +25,22 @@ describe("assignment lifecycle", () => {
     expect(input.agents.create).toHaveBeenCalledTimes(1);
     expect(input.market.submit).toHaveBeenCalledTimes(1);
     expect(input.state.rows[id]?.phase).toBe("submitted");
+  });
+  it("keeps the submitted round when redo clears its timestamp before the next poll", async () => {
+    const { input } = scenario();
+    const at = "2026-12-02T00:00:00.000Z";
+    vi.mocked(input.market.submit).mockResolvedValueOnce({ submittedAt: at, updatedAt: at });
+    await processAssignment(input);
+    input.deliverable.mockResolvedValue(null);
+    observeJob(redoItem, input.state, input.state.rows[id]);
+    await processAssignment({ ...input, item: redoItem });
+    const projected = projectJobs([redoItem], { bids: [], total: 0 }, input.state);
+    expect(input.state.rows[id]?.round).toBe(2);
+    expect(projected.jobs[0]?.history.filter((event) => event.event === "submitted")).toEqual([
+      { event: "submitted", at: Date.parse(at), round: 1 },
+    ]);
+    observeJob({ ...redoItem, assignment: { ...redoItem.assignment, status: "submitted", submittedAt: at } }, input.state, { phase: "submitted", agentId: "worker", attempts: 0, nextAttemptAt: 0, round: 1 });
+    expect(input.state.observations?.[id]?.filter((event) => event.event === "submitted")).toHaveLength(1);
   });
   it("never recreates an agent after a lost create response or a recovered intent", async () => {
     const { input } = scenario();
@@ -160,6 +177,47 @@ describe("rework and dispute redo", () => {
     await processAssignment({ ...input, item: reworkItem });
     expect(input.agents.send).toHaveBeenCalledOnce();
     expect(input.state.rows[id]?.phase).toBe("uncertain");
+  });
+  it("recovers a failed dispatch on manual rework using the original round request", async () => {
+    const { input } = submittedScenario();
+    input.agents.send.mockRejectedValueOnce(new Error("failed_before_dispatch"));
+    input.deliverable.mockResolvedValueOnce("# Previous").mockResolvedValue(null);
+    vi.mocked(input.market.messages).mockResolvedValueOnce([threadMessage(null, "Original feedback", updatedAt)]);
+    await processAssignment({ ...input, item: reworkItem });
+    expect(input.state.rows[id]).toMatchObject({ phase: "uncertain", round: 2, changeRequests: 1 });
+    const originalRequest = input.agents.send.mock.calls[0]?.[2];
+
+    const manual = { ...input, item: reworkItem, manual: true };
+    await processAssignment(manual);
+    await processAssignment(manual);
+    expect(input.agents.send).toHaveBeenCalledTimes(2);
+    expect(input.agents.send).toHaveBeenLastCalledWith("worker", reworkItem, originalRequest);
+    expect(input.agents.create).not.toHaveBeenCalled();
+    expect(input.state.rows[id]).toMatchObject({ phase: "active", round: 2, changeRequests: 1 });
+  });
+  it("waits for a busy agent and resumes a received follow-up without sending again", async () => {
+    const { input } = submittedScenario();
+    input.agents.send.mockRejectedValueOnce(new Error("response_lost"));
+    input.deliverable.mockResolvedValue(null);
+    await processAssignment({ ...input, item: reworkItem });
+    const manual = { ...input, item: reworkItem, manual: true };
+    input.agents.idle.mockResolvedValueOnce(false);
+    await processAssignment(manual);
+    expect(input.agents.received).not.toHaveBeenCalled();
+    expect(input.state.rows[id]?.phase).toBe("uncertain");
+
+    input.agents.received.mockResolvedValueOnce(true);
+    await processAssignment(manual);
+    expect(input.agents.send).toHaveBeenCalledOnce();
+    expect(input.state.rows[id]).toMatchObject({ phase: "active", round: 2 });
+  });
+  it("leaves a host receipt with unknown outcome uncertain", async () => {
+    const { input } = submittedScenario(2, { phase: "uncertain", changeRequests: 1 });
+    input.agents.send.mockRejectedValueOnce(new Error("agent_request_outcome_unknown"));
+    await processAssignment({ ...input, item: reworkItem, manual: true });
+    expect(input.agents.send).toHaveBeenCalledOnce();
+    expect(input.market.message).not.toHaveBeenCalled();
+    expect(input.state.rows[id]).toMatchObject({ phase: "uncertain", round: 2, changeRequests: 1 });
   });
   it("backs off without changing the round when the thread cannot be read", async () => {
     const { input } = submittedScenario();
