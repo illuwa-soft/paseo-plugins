@@ -86,6 +86,7 @@ const profileStatus = statusSchema.omit({ assignments: true }).extend({
   openBids: z.number().nullable(),
   workspaceId: z.string().nullable(),
   jobs: z.array(jobStatus),
+  bids: z.array(jobStatus).default([]),
 });
 const dashboard = z.object({ profiles: z.array(profileStatus) });
 export type Dashboard = z.infer<typeof dashboard>;

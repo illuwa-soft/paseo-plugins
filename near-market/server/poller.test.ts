@@ -70,7 +70,7 @@ it("publishes a manual query as one snapshot and keeps the previous data when bi
     assignments: vi.fn(async () => [pendingItem]),
     bids: vi.fn()
       .mockRejectedValueOnce(new Error("unavailable"))
-      .mockResolvedValueOnce({ bids: [{ jobId: "bid-job", status: "open", job: { title: "Bid job" } }], total: 1 })
+      .mockResolvedValueOnce({ bids: [{ bidId: "bid-1", jobId: "bid-job", status: "pending" }], total: 1 })
       .mockRejectedValueOnce(new Error("unavailable")),
     start: vi.fn(), message: vi.fn(), messages: vi.fn(), submit: vi.fn(),
   };
@@ -80,11 +80,11 @@ it("publishes a manual query as one snapshot and keeps the previous data when bi
     await vi.waitFor(() => expect(poller.dashboard(config)).toMatchObject({ querying: false, jobs: [], openBids: null, connection: "poll-failed" }));
     poller.query();
     await vi.waitFor(() => expect(poller.dashboard(config)).toMatchObject({
-      querying: false, jobs: [{ title: "Bid job" }, { title: "Draft" }], openBids: 1, connection: "connected",
+      querying: false, jobs: [{ title: "Draft" }], bids: [{ title: "bid-job" }], openBids: 1, connection: "connected",
     }));
     poller.query();
     await vi.waitFor(() => expect(poller.dashboard(config)).toMatchObject({
-      querying: false, jobs: [{ title: "Bid job" }, { title: "Draft" }], openBids: 1, connection: "poll-failed",
+      querying: false, jobs: [{ title: "Draft" }], bids: [{ title: "bid-job" }], openBids: 1, connection: "poll-failed",
     }));
     expect(agents.create).not.toHaveBeenCalled();
     expect(market.assignments).toHaveBeenCalledTimes(3);
