@@ -58,6 +58,42 @@ it("refuses hire.created and change requests before the host connection exists, 
 const pendingId = "11111111-1111-4111-8111-111111111111";
 const pendingItem: Assignment = { assignment: { assignmentId: pendingId, status: "in_progress" }, job: { title: "Draft", description: "brief", jobKind: "first_hire" } };
 
+it("publishes a manual query as one snapshot and keeps the previous data when bids fail", async () => {
+  const home = await mkdtemp(join(tmpdir(), "near-market-dashboard-"));
+  const config = configSchema.parse({});
+  const settings = { read: async () => ({ status: "ready" as const, revision: "1", values: config }), subscribe: () => () => {} };
+  const server = {
+    addHook: () => () => {}, notifications: { send: vi.fn() },
+  } as unknown as PluginServerContext;
+  const agents = { create: vi.fn(), send: vi.fn(), idle: vi.fn() };
+  const market: Market = {
+    assignments: vi.fn(async () => [pendingItem]),
+    bids: vi.fn()
+      .mockRejectedValueOnce(new Error("unavailable"))
+      .mockResolvedValueOnce({ bids: [{ jobId: "bid-job", status: "open", job: { title: "Bid job" } }], total: 1 })
+      .mockRejectedValueOnce(new Error("unavailable")),
+    start: vi.fn(), message: vi.fn(), messages: vi.fn(), submit: vi.fn(),
+  };
+  const poller = startPoller(server, { market: async () => market, agents: () => agents }, { root: home, settings });
+  try {
+    poller.query();
+    await vi.waitFor(() => expect(poller.dashboard(config)).toMatchObject({ querying: false, jobs: [], openBids: null, connection: "poll-failed" }));
+    poller.query();
+    await vi.waitFor(() => expect(poller.dashboard(config)).toMatchObject({
+      querying: false, jobs: [{ title: "Bid job" }, { title: "Draft" }], openBids: 1, connection: "connected",
+    }));
+    poller.query();
+    await vi.waitFor(() => expect(poller.dashboard(config)).toMatchObject({
+      querying: false, jobs: [{ title: "Bid job" }, { title: "Draft" }], openBids: 1, connection: "poll-failed",
+    }));
+    expect(agents.create).not.toHaveBeenCalled();
+    expect(market.assignments).toHaveBeenCalledTimes(3);
+  } finally {
+    poller.stop();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 async function pollerScenario() {
   const home = await mkdtemp(join(tmpdir(), "near-market-poller-"));
   vi.stubEnv("PASEO_HOME", home);

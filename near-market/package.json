@@ -1,6 +1,6 @@
 {
   "name": "@illuwa-soft/paseo-near-market",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Polling and webhook NEAR Market worker for Paseo",
   "license": "MIT",
   "type": "module",

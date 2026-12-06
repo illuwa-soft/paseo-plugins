@@ -8,6 +8,7 @@ const rowSchema = z.object({
   agentId: z.string().nullable(),
   attempts: z.number().int().nonnegative(),
   nextAttemptAt: z.number(),
+  resume: z.enum(["submitted", "created", "active", "submitting"]).optional(),
   markdown: z.string().optional(),
   // The delivery round: 1 for the first hire, then one more per rework or dispute redo. Missing means 1.
   round: z.number().int().positive().optional(),
@@ -28,6 +29,7 @@ const schema = z.object({
   version: z.literal(1),
   account: z.string(),
   rows: z.record(z.string(), rowSchema),
+  observations: z.record(z.string(), z.array(z.object({ event: z.string(), at: z.number(), round: z.number().optional() }))).optional(),
   // Webhook delivery ids already handled; delivery.ts keeps it bounded.
   deliveries: z.array(deliverySchema).optional(),
 });
@@ -81,14 +83,24 @@ export class StateStore {
     return info !== null && Date.now() - info.mtimeMs > LOCK_STALE_MS;
   }
 
-  async read(account: string): Promise<State> {
+  private async stored(): Promise<State | null> {
     let raw: string;
     try { raw = await readFile(join(this.root, "state.json"), "utf8"); }
     catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "ENOENT") return { version: 1, account, rows: {} };
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
       throw error;
     }
-    const state = schema.parse(JSON.parse(raw));
+    return schema.parse(JSON.parse(raw));
+  }
+
+  async owner(): Promise<string | null> {
+    const state = await this.stored();
+    return state?.account ?? null;
+  }
+
+  async read(account: string): Promise<State> {
+    const state = await this.stored();
+    if (!state) return { version: 1, account, rows: {} };
     // Version 1 originally stored handle:folder:item; vault locations are not account identity.
     const legacy = state.account.split(":", 3);
     if (state.account !== account && (legacy.length !== 3 || legacy[0] !== account)) throw new Error("account_changed");

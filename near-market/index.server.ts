@@ -1,18 +1,56 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { readStatus } from "./shared/contracts";
+import { openMarketWorkspace, queryProfiles, readDashboard, readStatus, startRework } from "./shared/contracts";
+import type { Host } from "./server/agent";
+import type { Config } from "./shared/contracts";
 import { readSigningSecret } from "./server/market-client";
-import { startPoller } from "./server/poller";
+import { manageProfiles } from "./server/profiles";
 import { startWebhook } from "./server/webhook";
 
 export default function contribute(server: PluginServerContext) {
-  const worker = startPoller(server);
-  const webhook = startWebhook({ settings: worker.settings, notifications: server.notifications, deliver: worker.deliver, readSecret: readSigningSecret, announce: worker.announce });
+  const runtime = manageProfiles(server);
+  async function verifiedProfile(config: Config) {
+    return (await runtime.read()).find(({ config: current }) => current.handle === config.handle &&
+      current.webhookEnabled && current.bitwardenFolder === config.bitwardenFolder &&
+      current.webhookSecretItem === config.webhookSecretItem);
+  }
+  const webhook = startWebhook({
+    settings: runtime.settings,
+    notifications: server.notifications,
+    async deliver(config, delivery) {
+      const selected = await verifiedProfile(config);
+      if (!selected) throw new Error("profile_unavailable");
+      return selected.worker.deliver(selected.config, delivery);
+    },
+    async announce(id, phase, config) {
+      (await verifiedProfile(config))?.worker.announce(id, phase);
+    },
+    readSecret: readSigningSecret,
+  });
+  async function dashboard(paseo: Host, query?: { handle?: string | undefined }) {
+    const entries = await runtime.read(paseo);
+    if (query) entries.filter(({ config }) => !query.handle || config.handle === query.handle).forEach(({ worker }) => worker.query());
+    return { profiles: entries.map(({ config, worker }) => ({
+      ...worker.dashboard(config),
+      webhook: webhook.status(config.handle, config.webhookEnabled),
+    })) };
+  }
   server.handle(readStatus, async (_input, { paseo }) => {
-    worker.remember(paseo);
-    return { ...worker.status(), webhook: webhook.status() };
+    const [entry] = await runtime.read(paseo);
+    if (!entry) return { phase: "disabled", lastPollAt: null, nextPollAt: null, assignments: [], webhook: webhook.status() };
+    return { ...entry.worker.status(), webhook: webhook.status(entry.config.handle, entry.config.webhookEnabled) };
+  });
+  server.handle(readDashboard, (_input, { paseo }) => dashboard(paseo));
+  server.handle(queryProfiles, (input, { paseo }) => dashboard(paseo, input));
+  server.handle(startRework, async ({ handle, assignmentId }, { paseo }) => {
+    const selected = (await runtime.read(paseo)).find(({ config }) => config.handle === handle);
+    return { started: selected ? await selected.worker.rework(selected.config, assignmentId) : false };
+  });
+  server.handle(openMarketWorkspace, async ({ handle }, { paseo }) => {
+    const selected = (await runtime.read(paseo)).find(({ config }) => config.handle === handle);
+    return { workspaceId: selected ? await selected.worker.browserWorkspace() : null };
   });
   return async () => {
-    worker.stop();
+    runtime.stop();
     await webhook.stop();
   };
 }

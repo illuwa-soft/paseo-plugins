@@ -18,6 +18,7 @@ export function assignmentsPagePath(offset: number): string {
 }
 
 export const configSchema = z.object({
+  category: z.string().trim().optional(),
   enabled: z.boolean().default(false),
   handle: z.string().trim().min(1).default("illuwa-soft"),
   bitwardenFolder: z.string().trim().min(1).default("env/near_market/illuwa-soft"),
@@ -30,7 +31,15 @@ export const configSchema = z.object({
   webhookSecretItem: z.string().trim().min(1).default("NEAR_MARKET_WHSEC"),
 });
 export type Config = z.infer<typeof configSchema>;
-export const preferences = defineSettings({ id: "worker", scope: "host", version: 1, schema: configSchema });
+export const settingsSchema = configSchema.extend({
+  profiles: z.array(configSchema).refine(
+    (profiles) => new Set(profiles.map(({ handle }) => handle)).size === profiles.length,
+    "Duplicate profile handle",
+  ).optional(),
+});
+export type Settings = z.infer<typeof settingsSchema>;
+export const configuredProfiles = ({ profiles, ...legacy }: Settings): Config[] => profiles ?? [legacy];
+export const preferences = defineSettings({ id: "worker", scope: "host", version: 1, schema: settingsSchema });
 export const statusSchema = z.object({
   phase: z.string(),
   lastPollAt: z.number().nullable(),
@@ -46,3 +55,47 @@ export const statusSchema = z.object({
 export const readStatus = defineRpc({ name: "market.status", input: z.object({}), output: statusSchema });
 export type Status = z.infer<typeof statusSchema>;
 export type WebhookStatus = NonNullable<Status["webhook"]>;
+
+const amount = z.object({ value: z.string(), token: z.string().nullable() });
+const bid = z.object({ at: z.number().nullable(), amount: amount.nullable() });
+const historyEntry = z.object({ at: z.number(), event: z.string(), round: z.number().optional() });
+const jobStatus = z.object({
+  id: z.string(),
+  jobId: z.string().nullable(),
+  assignmentId: z.string().nullable(),
+  title: z.string(),
+  amount: amount.nullable(),
+  bid: bid.nullable(),
+  result: z.enum(["assigned", "won", "lost", "failed"]).nullable(),
+  state: z.string(),
+  group: z.enum(["action", "progress", "finished"]),
+  round: z.number().nullable(),
+  changes: z.number(),
+  testRun: z.boolean(),
+  autoAcceptAt: z.number().nullable(),
+  agentId: z.string().nullable(),
+  workspaceId: z.string().nullable(),
+  canRework: z.boolean(),
+  history: z.array(historyEntry),
+});
+const profileStatus = statusSchema.omit({ assignments: true }).extend({
+  handle: z.string(),
+  category: z.string(),
+  querying: z.boolean(),
+  connection: z.enum(["connected", "vault-locked", "poll-failed"]).nullable(),
+  openBids: z.number().nullable(),
+  workspaceId: z.string().nullable(),
+  jobs: z.array(jobStatus),
+});
+const dashboard = z.object({ profiles: z.array(profileStatus) });
+export type Dashboard = z.infer<typeof dashboard>;
+export type ProfileStatus = z.infer<typeof profileStatus>;
+export type JobStatus = z.infer<typeof jobStatus>;
+export const readDashboard = defineRpc({ name: "market.dashboard", input: z.object({}), output: dashboard });
+export const queryProfiles = defineRpc({ name: "market.query", input: z.object({ handle: z.string().optional() }), output: dashboard });
+export const startRework = defineRpc({ name: "market.rework", input: z.object({ handle: z.string(), assignmentId: z.string().uuid() }), output: z.object({ started: z.boolean() }) });
+export const openMarketWorkspace = defineRpc({
+  name: "market.workspace",
+  input: z.object({ handle: z.string() }),
+  output: z.object({ workspaceId: z.string().nullable() }),
+});

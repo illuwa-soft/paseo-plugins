@@ -44,6 +44,11 @@ function reworkPrompt(item: Assignment, rework: Rework, withBrief: boolean): str
 
 export function assignmentAgents(host: Host, root: string): Agents {
   return {
+    async received(agentId, assignmentId, round) {
+      const id = `near-market:${assignmentId}:r${round}`;
+      const timeline = await host.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 100 });
+      return timeline.entries.some(({ item }) => item.type === "user_message" && (item.clientMessageId === id || item.messageId === id));
+    },
     async create(item, config, rework) {
       await mkdir(join(root, "deliverables"), { recursive: true, mode: 0o700 });
       const id = item.assignment.assignmentId;
@@ -65,7 +70,7 @@ export function assignmentAgents(host: Host, root: string): Agents {
     },
     async send(agentId, item, rework) {
       await mkdir(join(root, "deliverables"), { recursive: true, mode: 0o700 });
-      // The message id names the round, so a daemon that dedupes on it cannot run a round twice.
+      // The message id identifies this round in the persisted transcript.
       await host.agents.ref(agentId).send(reworkPrompt(item, rework, false), { messageId: `near-market:${item.assignment.assignmentId}:r${rework.round}` });
     },
     async idle(id) {

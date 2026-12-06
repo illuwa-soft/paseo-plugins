@@ -3,8 +3,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import type { PluginServerContext, PluginSettings } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { WEBHOOK_HOST, WEBHOOK_PORT, WEBHOOK_PREFIX, webhookPath, type configSchema, type Config, type WebhookStatus } from "../shared/contracts";
-import { createAnnouncer, type Announce } from "./attention";
+import { WEBHOOK_HOST, WEBHOOK_PORT, WEBHOOK_PREFIX, webhookPath, configuredProfiles, type settingsSchema, type Config, type WebhookStatus } from "../shared/contracts";
+import { createAnnouncer } from "./attention";
 import { HostUnavailable, type Delivery, type DeliveryResult } from "./delivery";
 import { VaultLocked } from "./market-client";
 
@@ -16,12 +16,12 @@ const payloadSchema = z.object({ event: z.string().min(1).max(128), assignment_i
 const uuid = z.string().uuid();
 
 export interface WebhookOptions {
-  settings: Pick<PluginSettings<typeof configSchema>, "read" | "subscribe">;
+  settings: Pick<PluginSettings<typeof settingsSchema>, "read" | "subscribe">;
   notifications: Pick<PluginServerContext["notifications"], "send">;
   deliver(config: Config, delivery: Delivery): Promise<DeliveryResult>;
   readSecret(config: Config): Promise<string>;
   /** Shared with the polling tick so each assignment is announced once; defaults to a private one. */
-  announce?: Announce;
+  announce?(assignmentId: string, phase: string, config: Config): void | Promise<void>;
   host?: string;
   port?: number;
 }
@@ -46,7 +46,7 @@ const reasonMessages = (address: string): Record<Reason | "listen-failed", strin
   "vault-locked": "Bitwarden이 잠겨 webhook 서명을 검증할 수 없어 503으로 거부했습니다. 호스트에서 rbw unlock을 실행해 주세요.",
   "secret-unavailable": "webhook signing secret 항목을 읽을 수 없어 503으로 거부했습니다. 설정의 항목 이름을 확인해 주세요.",
   "host-unavailable": "polling이 꺼져 있고 호스트 연결도 없어 hire.created에 503으로 답했습니다. polling을 켜거나 NEAR Market 화면을 한 번 열어 주세요.",
-  "processing-failed": "hire.created를 일시적인 오류로 처리하지 못해 5xx로 답했습니다. 마켓이 재전송하고, 연속 10회 실패하면 webhook을 끕니다.",
+  "processing-failed": "hire.created를 일시적인 오류로 처리하지 못해 5xx로 답했습니다. 마켓이 재전송합니다.",
   "listen-failed": `webhook 수신 포트를 열지 못했습니다. ${address}을 다른 프로세스가 쓰는지 확인해 주세요.`,
 });
 
@@ -90,6 +90,7 @@ export function startWebhook(options: WebhookOptions) {
   let lastFailure: Reason | "listen-failed" | null = null;
   const announce = options.announce ?? createAnnouncer(options.notifications);
   const messages = reasonMessages(`${host}:${wantedPort}`);
+  const profiles = new Map<string, WebhookStatus>();
   const status: WebhookStatus = { phase: "starting", lastDeliveryAt: null, lastResult: null, consecutiveFailures: 0 };
 
   function report(reason: Reason | "listen-failed"): void {
@@ -101,14 +102,15 @@ export function startWebhook(options: WebhookOptions) {
     void options.notifications.send({ title: "NEAR Market webhook", body: `${messages[reason]}${count}`, key: `webhook-${reason}`, open: { type: "screen", screenId: "market" } }).catch(() => {});
   }
 
-  async function answer(request: IncomingMessage): Promise<Outcome> {
+  async function answer(request: IncomingMessage, select: (handle: string) => void): Promise<Outcome> {
     const path = (request.url ?? "").split("?", 1)[0] ?? "";
     const body = await readBody(request);
     if (!path.startsWith(WEBHOOK_PREFIX)) return { status: 404, reason: "not-found" };
     const document = await options.settings.read().catch(() => null);
     if (!document || document.status !== "ready") return { status: 503, reason: "settings-invalid" };
-    const config = document.values;
-    if (path !== webhookPath(config.handle)) return { status: 404, reason: "unknown-handle" };
+    const config = configuredProfiles(document.values).find((profile) => path === webhookPath(profile.handle) && profile.webhookEnabled);
+    if (!config) return { status: 404, reason: "unknown-handle" };
+    select(config.handle);
     if (request.method !== "POST") return { status: 405, reason: "method" };
     if (body === null) return { status: 413, reason: "too-large" };
     const timestamp = single(request.headers["x-market-timestamp"]);
@@ -129,7 +131,10 @@ export function startWebhook(options: WebhookOptions) {
     if (payload.event === "hire.created" && !uuid.safeParse(assignmentId).success) return { status: 400, reason: "invalid-request" };
     try {
       const result = await options.deliver(config, { id: deliveryId, event: payload.event, assignmentId });
-      if (result.kind === "attention") { announce(result.assignmentId, result.phase); return { status: 200, reason: "attention" }; }
+      if (result.kind === "attention") {
+        await announce(result.assignmentId, result.phase, config);
+        return { status: 200, reason: "attention" };
+      }
       if (result.kind === "pending") return { status: 202, reason: "pending" };
       return { status: 200, reason: result.kind === "duplicate" ? "duplicate" : "ok" };
     } catch (error) {
@@ -141,7 +146,8 @@ export function startWebhook(options: WebhookOptions) {
 
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     let outcome: Outcome;
-    try { outcome = await answer(request); }
+    let handle: string | undefined;
+    try { outcome = await answer(request, (value) => { handle = value; }); }
     catch { outcome = { status: 500, reason: "processing-failed" }; }
     if (outcome.status < 300) {
       status.consecutiveFailures = 0;
@@ -150,6 +156,13 @@ export function startWebhook(options: WebhookOptions) {
       lastFailure = null;
     } else if (outcome.reason !== "ok" && outcome.reason !== "duplicate" && outcome.reason !== "ping" && outcome.reason !== "pending" && outcome.reason !== "attention" && outcome.reason !== "not-found") {
       report(outcome.reason);
+    }
+    if (handle) {
+      const profile = profiles.get(handle) ?? { ...status, lastDeliveryAt: null, consecutiveFailures: 0 };
+      profile.lastResult = outcome.reason;
+      profile.consecutiveFailures = outcome.status < 300 ? 0 : profile.consecutiveFailures + 1;
+      if (outcome.status < 300) profile.lastDeliveryAt = Date.now();
+      profiles.set(handle, profile);
     }
     response.writeHead(outcome.status, { "content-type": "application/json", "cache-control": "no-store" });
     response.end(JSON.stringify(outcome.status < 300 ? { ok: true } : { error: outcome.reason }));
@@ -182,7 +195,7 @@ export function startWebhook(options: WebhookOptions) {
     const run = chain.then(async () => {
       if (retry) { clearTimeout(retry); retry = undefined; }
       const document = await options.settings.read().catch(() => null);
-      const wanted = !stopped && document?.status === "ready" && document.values.webhookEnabled;
+      const wanted = !stopped && document?.status === "ready" && configuredProfiles(document.values).some((profile) => profile.webhookEnabled);
       if (!wanted) {
         await close();
         status.phase = stopped ? "off" : !document ? "status-unavailable" : document.status === "invalid" ? "invalid-settings" : "off";
@@ -199,7 +212,10 @@ export function startWebhook(options: WebhookOptions) {
   return {
     /** Resolves with the bound port, or null when not listening, once pending changes apply. */
     ready(): Promise<number | null> { return sync(); },
-    status(): WebhookStatus { return { ...status }; },
+    status(handle?: string, enabled = true): WebhookStatus {
+      if (handle === undefined) return { ...status };
+      return { lastDeliveryAt: null, lastResult: null, consecutiveFailures: 0, ...profiles.get(handle), phase: enabled ? status.phase : "off" };
+    },
     async stop(): Promise<void> {
       stopped = true;
       unsubscribe();
