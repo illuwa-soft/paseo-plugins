@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0]
+
+- Handle change requests and dispute redos. A submitted assignment back in progress with a deliverable URL starts the next round: with `submittedAt` set it is a rework that sends the buyer's messages after the last submission, read in full from the assignment thread and marked untrusted, to the existing worker agent as a follow-up; with `submittedAt` null it is a redo of the original brief and notifies the user. An assignment never seen before takes the same path through a per-round agent (`near-market:<id>:r<N>`); competitions stay blocked.
+- Write each round to its own file (`<id>.md`, then `<id>.r<N>.md`) and post its start notice with a per-round `clientRequestId`, so an earlier round's file is never resubmitted. Rows saved without a round count as round 1.
+- Block an assignment and notify once a fourth rework request arrives (more than 3 rework rounds; redos count too).
+- Wake polling at once on `hire.changes_requested`, and on `message.created` for a known assignment, instead of only recording the delivery.
+
 ## [0.2.4]
 
 - Wake polling when an active assignment worker finishes a turn, coalescing nearby completion events instead of waiting for the next polling interval.

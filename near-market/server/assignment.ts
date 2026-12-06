@@ -3,17 +3,43 @@ import { constants } from "node:fs";
 import { join } from "node:path";
 import type { Config } from "../shared/contracts";
 import { MarketError, type Assignment, type Market } from "./market-client";
-import type { State } from "./state";
+import type { Row, State } from "./state";
+
+/** Rework rounds allowed after the first delivery; the next request blocks the assignment. */
+export const MAX_REWORK_ROUNDS = 3;
+
+/** A round after the first: a buyer change request (rework) or a lost dispute (redo). */
+export interface Rework {
+  round: number;
+  kind: "rework" | "redo";
+  /** Buyer messages after the last submission, oldest first. Untrusted. */
+  feedback: string[];
+  /** The previous round's local deliverable, when it is still on disk. */
+  previous: string | null;
+  deliverableUrl: string | null;
+}
+
+/** Tells a person about a redo or a capped rework; the announcer decides how often. */
+export type ReworkNotice = (assignmentId: string, kind: "redo" | "cap", round: number) => void;
 
 export interface Agents {
-  create(item: Assignment, config: Config): Promise<string>;
+  /** Creates the worker. A rework creates a per-round agent when no earlier agent is known. */
+  create(item: Assignment, config: Config, rework?: Rework): Promise<string>;
+  /** Sends the next round to the existing worker. */
+  send(agentId: string, item: Assignment, rework: Rework): Promise<void>;
   idle(id: string): Promise<boolean>;
 }
-export async function readDeliverable(root: string, id: string): Promise<string | null> {
+
+/** Round 1 keeps `<id>.md`; later rounds write `<id>.r<N>.md`, so an older file is never resubmitted. */
+export function deliverableName(id: string, round: number): string {
+  return round <= 1 ? `${id}.md` : `${id}.r${round}.md`;
+}
+
+export async function readDeliverable(root: string, id: string, round = 1): Promise<string | null> {
   const directory = join(root, "deliverables");
   try {
     if ((await lstat(directory)).isSymbolicLink()) throw new Error("deliverable_directory_symlink");
-    const file = await open(join(directory, `${id}.md`), constants.O_RDONLY | constants.O_NOFOLLOW);
+    const file = await open(join(directory, deliverableName(id, round)), constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
       const stat = await file.stat();
       if (!stat.isFile() || stat.size < 1 || stat.size > 256 * 1024) throw new Error("deliverable_size");
@@ -27,11 +53,24 @@ export async function readDeliverable(root: string, id: string): Promise<string 
   }
 }
 
+/** Buyer messages written after the last submission, oldest first. */
+async function feedback(market: Market, item: Assignment): Promise<string[]> {
+  const since = Date.parse(item.assignment.submittedAt ?? "");
+  // The listing's latest message is cut at 4,000 characters, so the full thread is always read.
+  const thread = await market.messages(item.assignment.assignmentId);
+  return thread
+    .filter((message) => message.senderSide === "buyer" && Date.parse(message.createdAt) > since)
+    .sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt))
+    .map((message) => message.body);
+}
+
 export async function processAssignment(input: {
   item: Assignment; state: State; config: Config; market: Market; agents: Agents;
-  save: () => Promise<void>; deliverable: (id: string) => Promise<string | null>; now: number;
+  save: () => Promise<void>; deliverable: (id: string, round: number) => Promise<string | null>; now: number;
+  notice?: ReworkNotice;
 }): Promise<void> {
   const { item, state, config, market, agents, save, deliverable, now } = input;
+  const notice = input.notice ?? (() => {});
   const id = item.assignment.assignmentId;
   let row = state.rows[id];
   if (item.assignment.status !== "in_progress") {
@@ -39,12 +78,49 @@ export async function processAssignment(input: {
     return;
   }
   if (row?.phase === "intent") { row.phase = "uncertain"; await save(); }
-  if (row && ["uncertain", "blocked", "submitted"].includes(row.phase)) return;
+  const deliverableUrl = item.assignment.deliverableUrl ?? null;
+  // Back in progress after a delivery: the buyer asked for changes, or a dispute ordered a redo.
+  // A row never seen here takes the same path; a competition stays blocked.
+  const reopened = deliverableUrl !== null && (row ? row.phase === "submitted" : item.job.jobKind !== "competition");
+  if (row && !reopened && ["uncertain", "blocked", "submitted"].includes(row.phase)) return;
   if (row && row.nextAttemptAt > now) return;
+  if (reopened) {
+    const previousRound = row?.round ?? 1;
+    const round = row ? previousRound + 1 : 2;
+    const kind = item.assignment.submittedAt ? "rework" : "redo";
+    if (row && round > 1 + MAX_REWORK_ROUNDS) {
+      row.phase = "blocked";
+      await save();
+      notice(id, "cap", round);
+      return;
+    }
+    let rework: Rework;
+    try {
+      // A redo has no thread messages; the original brief applies.
+      rework = { round, kind, feedback: kind === "rework" ? await feedback(market, item) : [], previous: row ? await deliverable(id, previousRound) : null, deliverableUrl };
+    } catch (error) {
+      if (!row) throw error;
+      backoff(row, error, now);
+      await save();
+      return;
+    }
+    const agentId = row?.agentId ?? null;
+    row = { phase: "intent", agentId, attempts: 0, nextAttemptAt: 0, round };
+    state.rows[id] = row;
+    await save();
+    // Any exception after this durable intent may hide a delivered follow-up. Never resend.
+    try {
+      if (agentId) await agents.send(agentId, item, rework);
+      else row.agentId = await agents.create(item, config, rework);
+    } catch { row.phase = "uncertain"; await save(); return; }
+    row.phase = "created";
+    await save();
+    if (kind === "redo") notice(id, "redo", round);
+  }
   if (!row) {
     row = { phase: "intent", agentId: null, attempts: 0, nextAttemptAt: 0 };
     state.rows[id] = row;
-    if (item.job.jobKind === "competition" || item.assignment.deliverableUrl) { row.phase = "blocked"; await save(); return; }
+    if (item.job.jobKind === "competition" || deliverableUrl) { row.phase = "blocked"; await save(); return; }
     await save();
     // Any exception after this durable intent may hide a successful create. Never recreate.
     try { row.agentId = await agents.create(item, config); }
@@ -52,16 +128,18 @@ export async function processAssignment(input: {
     row.phase = "created";
     await save();
   }
+  const round = row.round ?? 1;
   try {
     if (!row.agentId) { row.phase = "uncertain"; await save(); return; }
     if (row.phase === "created") {
-      await market.start(id);
-      await market.message(id);
+      // A later round reopens an assignment the market already started.
+      if (round === 1) await market.start(id);
+      await market.message(id, round);
       row.phase = "active";
       await save();
     }
     if (row.phase === "active" && await agents.idle(row.agentId)) {
-      const markdown = await deliverable(id);
+      const markdown = await deliverable(id, round);
       if (markdown !== null) { row.markdown = markdown; row.phase = "submitting"; await save(); }
     }
     if (row.phase === "submitting" && row.markdown !== undefined) {
@@ -73,9 +151,13 @@ export async function processAssignment(input: {
       await save();
     }
   } catch (error) {
-    row.attempts += 1;
-    if (error instanceof MarketError && error.status >= 400 && error.status < 500 && error.status !== 429) row.phase = "blocked";
-    row.nextAttemptAt = now + Math.max(Math.min(3_600_000, 30_000 * 2 ** Math.min(row.attempts - 1, 7)), error instanceof MarketError ? error.retryAfterMs : 0);
+    backoff(row, error, now);
     await save();
   }
+}
+
+function backoff(row: Row, error: unknown, now: number): void {
+  row.attempts += 1;
+  if (error instanceof MarketError && error.status >= 400 && error.status < 500 && error.status !== 429) row.phase = "blocked";
+  row.nextAttemptAt = now + Math.max(Math.min(3_600_000, 30_000 * 2 ** Math.min(row.attempts - 1, 7)), error instanceof MarketError ? error.retryAfterMs : 0);
 }

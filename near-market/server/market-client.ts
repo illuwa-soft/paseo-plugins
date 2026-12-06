@@ -5,15 +5,27 @@ import type { Config } from "../shared/contracts";
 
 const run = promisify(execFile);
 const itemSchema = z.object({
-  assignment: z.object({ assignmentId: z.string().uuid(), status: z.string(), deliverableUrl: z.string().nullable().optional() }),
+  assignment: z.object({
+    assignmentId: z.string().uuid(), status: z.string(), deliverableUrl: z.string().nullable().optional(),
+    // Set by the last submission; still set after a change request, null after a dispute redo.
+    submittedAt: z.string().nullable().optional(),
+    slaDeadlineAt: z.string().nullable().optional(),
+  }),
   job: z.object({ title: z.string(), description: z.string(), jobKind: z.string() }),
-  latestMessage: z.object({ body: z.string() }).nullable().optional(),
+  // The body holds the first 4,000 characters; truncated says the thread has the rest.
+  latestMessage: z.object({ senderSide: z.string().optional(), body: z.string(), truncated: z.boolean().optional(), createdAt: z.string().optional() }).nullable().optional(),
 });
 export type Assignment = z.infer<typeof itemSchema>;
+// The thread message shape is not documented; only these fields are read and the rest is dropped.
+const threadMessageSchema = z.object({ senderSide: z.string(), body: z.string(), createdAt: z.string() });
+export type ThreadMessage = z.infer<typeof threadMessageSchema>;
 export interface Market {
   assignments(): Promise<Assignment[]>;
   start(id: string): Promise<void>;
-  message(id: string): Promise<void>;
+  /** Posts the start notice for a round; the clientRequestId makes a retry a no-op. */
+  message(id: string, round: number): Promise<void>;
+  /** The full assignment thread, newest first as the market returns it. */
+  messages(id: string): Promise<ThreadMessage[]>;
   submit(id: string, markdown: string): Promise<void>;
 }
 export class MarketError extends Error {
@@ -71,8 +83,18 @@ export class MarketClient implements Market {
     }
   }
   async start(id: string): Promise<void> { await this.call(`assignments/${id}/start`, {}); }
-  async message(id: string): Promise<void> {
-    await this.call(`assignments/${id}/messages`, { body: "Paseo 작업자가 배정을 확인했습니다. 결과를 준비한 뒤 제출하겠습니다.", clientRequestId: `near-market:${id}:started` });
+  async message(id: string, round: number): Promise<void> {
+    // Round 1 keeps the id used before rework support, so an upgrade never posts it twice.
+    if (round <= 1) await this.call(`assignments/${id}/messages`, { body: "Paseo 작업자가 배정을 확인했습니다. 결과를 준비한 뒤 제출하겠습니다.", clientRequestId: `near-market:${id}:started` });
+    else await this.call(`assignments/${id}/messages`, { body: `Paseo 작업자가 ${round}회차 수정 요청을 확인했습니다. 수정한 결과를 준비한 뒤 다시 제출하겠습니다.`, clientRequestId: `near-market:${id}:r${round}:started` });
+  }
+  async messages(id: string): Promise<ThreadMessage[]> {
+    const messages: ThreadMessage[] = [];
+    for (let offset = 0; ; offset += 100) {
+      const page = z.object({ messages: z.array(threadMessageSchema) }).parse(await this.call(`assignments/${id}/messages?limit=100&offset=${offset}`));
+      messages.push(...page.messages);
+      if (page.messages.length < 100) return messages;
+    }
   }
   async submit(id: string, markdown: string): Promise<void> {
     const result = z.object({ status: z.literal("submitted") }).parse(await this.call(`assignments/${id}/submit`, { deliverableMarkdown: markdown }));

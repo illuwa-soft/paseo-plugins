@@ -1,5 +1,5 @@
 import type { Config } from "../shared/contracts";
-import { processAssignment, type Agents } from "./assignment";
+import { processAssignment, type Agents, type ReworkNotice } from "./assignment";
 import type { Market } from "./market-client";
 import { ModelUnavailable } from "./agent";
 import { TokenInvalid } from "./market-client";
@@ -18,7 +18,7 @@ export interface Worker {
   market: Market;
   agents: Agents;
   config: Config;
-  deliverable(id: string): Promise<string | null>;
+  deliverable(id: string, round: number): Promise<string | null>;
 }
 
 export interface DeliveryContext {
@@ -29,16 +29,19 @@ export interface DeliveryContext {
   pollingEnabled: boolean;
   /** Opens the market and host connections; called only when an event needs them. */
   open(): Promise<Worker>;
+  /** Announces a redo or a capped rework found while processing a hire. */
+  notice?: ReworkNotice;
 }
 
 /**
  * - duplicate: the id was already recorded.
- * - done: handled, or recorded only.
+ * - done: handled, or recorded only. wake asks the caller to run the polling tick now.
  * - pending: accepted and recorded; polling finishes the hire.
  * - attention: recorded in a state no redelivery can change; the user has to look.
  */
 export type DeliveryResult =
-  | { kind: "duplicate" | "done" | "pending" }
+  | { kind: "duplicate" | "pending" }
+  | { kind: "done"; wake?: true }
   | { kind: "attention"; assignmentId: string; phase: string };
 
 export const MAX_DELIVERIES = 500;
@@ -91,7 +94,7 @@ export async function deliverEvent(context: DeliveryContext, delivery: Delivery)
     // The webhook body is a hint only: the assignment is read back from REST.
     const item = (await worker.market.assignments()).find((entry) => entry.assignment.assignmentId === assignmentId);
     if (!item) throw new DeliveryFailed("assignment_not_found");
-    await processAssignment({ item, state, config: worker.config, market: worker.market, agents: worker.agents, save: context.save, deliverable: worker.deliverable, now: context.now });
+    await processAssignment({ item, state, config: worker.config, market: worker.market, agents: worker.agents, save: context.save, deliverable: worker.deliverable, now: context.now, ...(context.notice ? { notice: context.notice } : {}) });
     const row = state.rows[assignmentId];
     if (item.assignment.status !== "in_progress") {
       if (row?.phase !== "submitted") { await record(context, delivery, false); return { kind: "attention", assignmentId, phase: `status:${item.assignment.status}` }; }
@@ -105,8 +108,11 @@ export async function deliverEvent(context: DeliveryContext, delivery: Delivery)
       return { kind: "pending" };
     }
   }
-  // hire.changes_requested and every other event are only recorded for now (map #37, Not yet specified).
   await record(context, delivery, false);
+  // A change request, or a message on an assignment this worker holds, may reopen it. The payload is
+  // only a hint: the polling tick re-reads the assignment from REST and decides on rework there.
+  const known = delivery.assignmentId !== null && state.rows[delivery.assignmentId] !== undefined;
+  if (delivery.event === "hire.changes_requested" || (delivery.event === "message.created" && known)) return { kind: "done", wake: true };
   return { kind: "done" };
 }
 

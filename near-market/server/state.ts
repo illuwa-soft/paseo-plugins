@@ -9,6 +9,8 @@ const rowSchema = z.object({
   attempts: z.number().int().nonnegative(),
   nextAttemptAt: z.number(),
   markdown: z.string().optional(),
+  // The delivery round: 1 for the first hire, then one more per rework or dispute redo. Missing means 1.
+  round: z.number().int().positive().optional(),
 });
 const deliverySchema = z.object({
   id: z.string().max(128),

@@ -43,7 +43,7 @@ it("refuses hire.created before the host connection exists, but records other de
   const poller = startPoller(server);
   try {
     await expect(poller.deliver(config, { id: "d-1", event: "hire.created", assignmentId: "11111111-1111-4111-8111-111111111111" })).rejects.toBeInstanceOf(HostUnavailable);
-    await expect(poller.deliver(config, { id: "d-2", event: "hire.changes_requested", assignmentId: "11111111-1111-4111-8111-111111111111" })).resolves.toEqual({ kind: "done" });
+    await expect(poller.deliver(config, { id: "d-2", event: "hire.changes_requested", assignmentId: "11111111-1111-4111-8111-111111111111" })).resolves.toEqual({ kind: "done", wake: true });
     const state = JSON.parse(await readFile(join(home, "plugin-data", "near-market", "state.json"), "utf8"));
     expect(state.deliveries.map((entry: { id: string }) => entry.id)).toEqual(["d-2"]);
   } finally {
@@ -68,8 +68,8 @@ async function pollerScenario() {
     addHook: (name: string, handler: (event: unknown, context: { paseo: Host }) => Promise<void>) => { hooks[name] = handler; return () => {}; },
     notifications: { send },
   } as unknown as PluginServerContext;
-  const market: Market = { assignments: vi.fn(async () => [pendingItem]), start: vi.fn(async () => {}), message: vi.fn(async () => {}), submit: vi.fn(async () => {}) };
-  const agents = { create: vi.fn(async () => "worker-agent"), idle: vi.fn(async () => false) };
+  const market: Market = { assignments: vi.fn(async () => [pendingItem]), start: vi.fn(async () => {}), message: vi.fn(async () => {}), messages: vi.fn(async () => []), submit: vi.fn(async () => {}) };
+  const agents = { create: vi.fn(async () => "worker-agent"), send: vi.fn(async () => {}), idle: vi.fn(async () => false) };
   const poller = startPoller(server, { market: async () => market, agents: () => agents });
   const refresh = vi.fn(async () => ({ agent: { labels: { "near-market.assignment": pendingId } } }));
   const host = { agents: { ref: () => ({ refresh }) } } as unknown as Host;
@@ -157,7 +157,8 @@ it.each(["legacy", "handle"])("keeps polling and signed webhooks working after v
     expect(await send("folder-moved")).toBe(200);
     s.config.bitwardenItem = "MOVED_TOKEN";
     s.listeners.forEach((listener) => listener());
-    await vi.waitFor(() => expect(s.market.assignments).toHaveBeenCalledTimes(2));
+    // The change request woke one tick and the settings change another.
+    await vi.waitFor(() => expect(s.market.assignments).toHaveBeenCalledTimes(3));
     await vi.waitFor(() => expect(s.poller.status().phase).toBe("polling"));
     expect(await send("item-moved")).toBe(200);
     expect((await s.state()).account).toBe(s.config.handle);
@@ -229,4 +230,16 @@ it("reruns a busy tick when the assignment worker finishes during its market req
     await vi.waitFor(() => expect(s.market.assignments).toHaveBeenCalledTimes(2));
     await vi.waitFor(() => expect(s.poller.status().phase).toBe("polling"));
   } finally { release(); await s.cleanup(); }
+});
+
+it("wakes the polling tick at once when a change request arrives", async () => {
+  const s = await pollerScenario();
+  try {
+    s.poller.remember(s.host);
+    await vi.waitFor(() => { expect(s.market.assignments).toHaveBeenCalled(); });
+    await vi.waitFor(async () => { expect((await s.state()).rows[pendingId]?.phase).toBe("active"); });
+    const calls = vi.mocked(s.market.assignments).mock.calls.length;
+    await expect(s.poller.deliver(s.config, { id: "c-1", event: "hire.changes_requested", assignmentId: pendingId })).resolves.toEqual({ kind: "done", wake: true });
+    await vi.waitFor(() => { expect(vi.mocked(s.market.assignments).mock.calls.length).toBeGreaterThan(calls); });
+  } finally { await s.cleanup(); }
 });
