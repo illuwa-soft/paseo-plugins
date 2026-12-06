@@ -215,6 +215,13 @@ describe("rework and dispute redo", () => {
     expect(input.agents.send).toHaveBeenCalledWith("worker", reworkItem, expect.objectContaining({ round: 2, previous: null }));
     expect(input.state.rows[id]?.phase).toBe("active");
   });
+  it("sends attention when a rejected thread read blocks the rework", async () => {
+    const { input } = submittedScenario();
+    vi.mocked(input.market.messages).mockRejectedValueOnce(new MarketError(403, 0));
+    await processAssignment({ ...input, item: reworkItem });
+    expect(input.state.rows[id]?.phase).toBe("blocked");
+    expect(input.notice).toHaveBeenCalledWith(id, "failed", 2);
+  });
   it("contains a thread read failure for an unknown row and retries it after the backoff", async () => {
     const { input } = scenario();
     vi.mocked(input.market.messages).mockRejectedValueOnce(new MarketError(429, 60_000));

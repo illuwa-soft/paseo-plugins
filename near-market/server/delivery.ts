@@ -118,7 +118,17 @@ export async function deliverEvent(context: DeliveryContext, delivery: Delivery)
     const worker = await context.open();
     const item = (await worker.market.assignments()).find((entry) => entry.assignment.assignmentId === delivery.assignmentId);
     if (!item) throw new DeliveryFailed("assignment_not_found");
+    const before = state.rows[delivery.assignmentId];
+    const beforeRound = before?.round ?? 1;
+    const beforeAttempts = before?.attempts ?? 0;
     await processAssignment({ item, state, config: worker.config, market: worker.market, agents: worker.agents, save: context.save, deliverable: worker.deliverable, now: context.now, ...(context.notice ? { notice: context.notice } : {}) });
+    const row = state.rows[delivery.assignmentId];
+    // processAssignment absorbs a transient failure into a backoff, and nothing else retries with
+    // polling off, so leave the id unrecorded and let the market redeliver. A blocked row is final.
+    if (row && row.phase !== "blocked" && row.attempts > beforeAttempts) throw new DeliveryFailed("backoff");
+    // A change request the listing does not show yet would be lost; a plain message is not retried,
+    // or chatter after a submission would count toward the market's webhook shutoff.
+    if (delivery.event === "hire.changes_requested" && (!row || (row.phase === "submitted" && (row.round ?? 1) === beforeRound))) throw new DeliveryFailed("not_reopened");
     await record(context, delivery, false);
     return { kind: "done" };
   }

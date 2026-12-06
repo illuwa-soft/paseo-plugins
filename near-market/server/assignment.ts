@@ -20,7 +20,7 @@ export interface Rework {
 }
 
 /** Tells a person about a redo or a capped rework; the announcer decides how often. */
-export type ReworkNotice = (assignmentId: string, kind: "redo" | "cap", round: number) => void;
+export type ReworkNotice = (assignmentId: string, kind: "redo" | "cap" | "failed", round: number) => void;
 
 export interface Agents {
   /** Creates the worker. A rework creates a per-round agent when no earlier agent is known. */
@@ -115,6 +115,8 @@ export async function processAssignment(input: {
       state.rows[id] = known;
       backoff(known, error, now);
       await save();
+      // A rejected read (4xx) blocks the assignment for good, so a person has to look.
+      if (known.phase === "blocked") notice(id, "failed", round);
       return;
     }
     // An unreadable earlier file (missing, too large, symlinked) only loses context.
