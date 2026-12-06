@@ -108,11 +108,22 @@ export async function deliverEvent(context: DeliveryContext, delivery: Delivery)
       return { kind: "pending" };
     }
   }
-  await record(context, delivery, false);
   // A change request, or a message on an assignment this worker holds, may reopen it. The payload is
-  // only a hint: the polling tick re-reads the assignment from REST and decides on rework there.
+  // only a hint: the assignment is re-read from REST and processAssignment decides on rework.
   const known = delivery.assignmentId !== null && state.rows[delivery.assignmentId] !== undefined;
-  if (delivery.event === "hire.changes_requested" || (delivery.event === "message.created" && known)) return { kind: "done", wake: true };
+  const reopens = delivery.event === "hire.changes_requested" || (delivery.event === "message.created" && known);
+  if (reopens && !context.pollingEnabled && delivery.assignmentId) {
+    // Webhook-only: no tick would pick this up, so handle it now under the caller's lock. A failure
+    // throws before the id is recorded, so the market redelivers it.
+    const worker = await context.open();
+    const item = (await worker.market.assignments()).find((entry) => entry.assignment.assignmentId === delivery.assignmentId);
+    if (!item) throw new DeliveryFailed("assignment_not_found");
+    await processAssignment({ item, state, config: worker.config, market: worker.market, agents: worker.agents, save: context.save, deliverable: worker.deliverable, now: context.now, ...(context.notice ? { notice: context.notice } : {}) });
+    await record(context, delivery, false);
+    return { kind: "done" };
+  }
+  await record(context, delivery, false);
+  if (reopens) return { kind: "done", wake: true };
   return { kind: "done" };
 }
 

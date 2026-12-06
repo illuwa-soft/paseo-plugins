@@ -35,7 +35,7 @@ it("notifies on entering model-unavailable after another error, without repeated
   } finally { poller.stop(); }
 });
 
-it("refuses hire.created before the host connection exists, but records other deliveries under the same lock", async () => {
+it("refuses hire.created and change requests before the host connection exists, but records other deliveries under the same lock", async () => {
   const home = await mkdtemp(join(tmpdir(), "near-market-poller-"));
   vi.stubEnv("PASEO_HOME", home);
   const config = configSchema.parse({ enabled: false });
@@ -43,7 +43,9 @@ it("refuses hire.created before the host connection exists, but records other de
   const poller = startPoller(server);
   try {
     await expect(poller.deliver(config, { id: "d-1", event: "hire.created", assignmentId: "11111111-1111-4111-8111-111111111111" })).rejects.toBeInstanceOf(HostUnavailable);
-    await expect(poller.deliver(config, { id: "d-2", event: "hire.changes_requested", assignmentId: "11111111-1111-4111-8111-111111111111" })).resolves.toEqual({ kind: "done", wake: true });
+    // With polling off a change request is handled at once, so it needs the host like hire.created.
+    await expect(poller.deliver(config, { id: "d-c", event: "hire.changes_requested", assignmentId: "11111111-1111-4111-8111-111111111111" })).rejects.toBeInstanceOf(HostUnavailable);
+    await expect(poller.deliver(config, { id: "d-2", event: "message.created", assignmentId: "11111111-1111-4111-8111-111111111111" })).resolves.toEqual({ kind: "done" });
     const state = JSON.parse(await readFile(join(home, "plugin-data", "near-market", "state.json"), "utf8"));
     expect(state.deliveries.map((entry: { id: string }) => entry.id)).toEqual(["d-2"]);
   } finally {
@@ -241,5 +243,18 @@ it("wakes the polling tick at once when a change request arrives", async () => {
     const calls = vi.mocked(s.market.assignments).mock.calls.length;
     await expect(s.poller.deliver(s.config, { id: "c-1", event: "hire.changes_requested", assignmentId: pendingId })).resolves.toEqual({ kind: "done", wake: true });
     await vi.waitFor(() => { expect(vi.mocked(s.market.assignments).mock.calls.length).toBeGreaterThan(calls); });
+  } finally { await s.cleanup(); }
+});
+
+it("keeps processing the rest of a tick when one assignment's thread read fails", async () => {
+  const s = await pollerScenario();
+  const failing: Assignment = { assignment: { assignmentId: "22222222-2222-4222-8222-222222222222", status: "in_progress", deliverableUrl: "https://market.test/d/1", submittedAt: "2026-12-01T00:00:00Z" }, job: { title: "Old", description: "brief", jobKind: "first_hire" } };
+  vi.mocked(s.market.assignments).mockResolvedValue([failing, pendingItem]);
+  vi.mocked(s.market.messages).mockRejectedValue(new Error("thread_unavailable"));
+  try {
+    s.poller.remember(s.host);
+    await vi.waitFor(async () => { expect((await s.state()).rows[pendingId]?.phase).toBe("active"); });
+    expect((await s.state()).rows[failing.assignment.assignmentId]).toMatchObject({ phase: "submitted", agentId: null, attempts: 1 });
+    expect(s.poller.status().phase).toBe("polling");
   } finally { await s.cleanup(); }
 });

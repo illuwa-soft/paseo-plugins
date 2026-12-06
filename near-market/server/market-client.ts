@@ -29,10 +29,14 @@ export interface Market {
   start(id: string): Promise<void>;
   /** Posts the start notice for a round; the clientRequestId makes a retry a no-op. */
   message(id: string, round: number): Promise<void>;
-  /** The full assignment thread, newest first as the market returns it. */
+  /** The assignment thread, newest first as the market returns it, up to MAX_THREAD_PAGES pages. */
   messages(id: string): Promise<ThreadMessage[]>;
-  submit(id: string, markdown: string): Promise<void>;
+  /** Submits and returns the market's own timestamps when the response carries them. */
+  submit(id: string, markdown: string): Promise<SubmitReceipt | void>;
 }
+export interface SubmitReceipt { submittedAt?: string | null | undefined; updatedAt?: string | null | undefined }
+/** Thread pages read at most, 100 messages each, so a runaway total cannot loop forever. */
+export const MAX_THREAD_PAGES = 20;
 export class MarketError extends Error {
   constructor(readonly status: number, readonly retryAfterMs: number) { super(`market_http_${status}`); }
 }
@@ -95,14 +99,16 @@ export class MarketClient implements Market {
   }
   async messages(id: string): Promise<ThreadMessage[]> {
     const messages: ThreadMessage[] = [];
-    for (let offset = 0; ; offset += 100) {
+    for (let offset = 0; offset < 100 * MAX_THREAD_PAGES; offset += 100) {
       const page = z.object({ messages: z.array(threadMessageSchema), total: z.number().int().nonnegative().optional() }).parse(await this.call(`assignments/${id}/messages?limit=100&offset=${offset}`));
       messages.push(...page.messages);
       if (page.messages.length < 100 || (page.total !== undefined && offset + page.messages.length >= page.total)) return messages;
     }
+    return messages;
   }
-  async submit(id: string, markdown: string): Promise<void> {
-    const result = z.object({ status: z.literal("submitted") }).parse(await this.call(`assignments/${id}/submit`, { deliverableMarkdown: markdown }));
-    void result;
+  async submit(id: string, markdown: string): Promise<SubmitReceipt> {
+    const result = z.object({ status: z.literal("submitted"), submittedAt: z.string().nullable().optional(), updatedAt: z.string().nullable().optional() })
+      .parse(await this.call(`assignments/${id}/submit`, { deliverableMarkdown: markdown }));
+    return { submittedAt: result.submittedAt, updatedAt: result.updatedAt };
   }
 }

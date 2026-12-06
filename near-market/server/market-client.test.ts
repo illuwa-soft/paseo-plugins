@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { MarketClient } from "./market-client";
+import { MarketClient, MAX_THREAD_PAGES } from "./market-client";
 
 const id = "11111111-1111-4111-8111-111111111111";
 function client(...bodies: unknown[]) {
@@ -36,6 +36,18 @@ describe("market client rework calls", () => {
     const { request, market } = client({ messages: page, total: 100 });
     expect(await market.messages(id)).toHaveLength(100);
     expect(request).toHaveBeenCalledOnce();
+  });
+  it("stops after the page cap even when total claims more", async () => {
+    const page = Array.from({ length: 100 }, (_, index) => ({ senderAgentId: null, body: `b${index}`, createdAt: "2026-12-01T00:00:00Z" }));
+    const request = vi.fn(async () => new Response(JSON.stringify({ messages: page, total: 1_000_000 }), { status: 200 }));
+    const market = new MarketClient("aat_test", request as unknown as typeof fetch);
+    expect(await market.messages(id)).toHaveLength(100 * MAX_THREAD_PAGES);
+    expect(request).toHaveBeenCalledTimes(MAX_THREAD_PAGES);
+    expect(MAX_THREAD_PAGES).toBe(20);
+  });
+  it("returns the submit response's market timestamps", async () => {
+    const { market } = client({ status: "submitted", submittedAt: "2026-12-04T00:00:00Z", updatedAt: "2026-12-04T00:00:01Z", extra: 1 });
+    expect(await market.submit(id, "# r")).toEqual({ submittedAt: "2026-12-04T00:00:00Z", updatedAt: "2026-12-04T00:00:01Z" });
   });
   it("parses submittedAt, slaDeadlineAt, workerAgentId, updatedAt and a truncated latest message", async () => {
     const assignment = { assignmentId: id, status: "in_progress", deliverableUrl: "https://market.test/d", submittedAt: "2026-12-01T00:00:00Z", slaDeadlineAt: "2026-12-09T00:00:00Z", workerAgentId: "worker-agent", updatedAt: "2026-12-02T00:00:00Z" };

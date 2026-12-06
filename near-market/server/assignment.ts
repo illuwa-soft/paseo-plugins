@@ -75,40 +75,53 @@ export async function processAssignment(input: {
   const id = item.assignment.assignmentId;
   let row = state.rows[id];
   if (item.assignment.status !== "in_progress") {
-    if (row && item.assignment.status === "submitted") { row.phase = "submitted"; delete row.markdown; await save(); }
+    if (row && item.assignment.status === "submitted") {
+      row.phase = "submitted";
+      delete row.markdown;
+      const marketAt = item.assignment.submittedAt ?? item.assignment.updatedAt;
+      if (marketAt) row.marketSubmittedAt = marketAt;
+      await save();
+    }
     return;
   }
   if (row?.phase === "intent") { row.phase = "uncertain"; await save(); }
   const deliverableUrl = item.assignment.deliverableUrl ?? null;
   // Back in progress after a delivery: the buyer asked for changes, or a dispute ordered a redo.
   // A row never seen here takes the same path; a competition stays blocked.
-  // A listing not updated since our own submission predates it and cannot reopen the assignment.
-  const fresh = row?.submittedAt === undefined || Date.parse(item.assignment.updatedAt ?? "") > row.submittedAt;
-  const reopened = deliverableUrl !== null && (row ? row.phase === "submitted" && fresh : item.job.jobKind !== "competition");
+  const reopened = deliverableUrl !== null && (row ? row.phase === "submitted" && fresh(item, row) : item.job.jobKind !== "competition");
   if (row && !reopened && ["uncertain", "blocked", "submitted"].includes(row.phase)) return;
   if (row && row.nextAttemptAt > now) return;
   if (reopened) {
-    const previousRound = row?.round ?? 1;
-    const round = row ? previousRound + 1 : 2;
     const kind = item.assignment.submittedAt ? "rework" : "redo";
-    if (row && round > 1 + MAX_REWORK_ROUNDS) {
-      row.phase = "blocked";
+    // An unknown row stands for an unseen round 1 with no agent and no local file.
+    const known: Row = row ?? { phase: "submitted", agentId: null, attempts: 0, nextAttemptAt: 0, round: 1 };
+    const previousRound = known.round ?? 1;
+    const round = previousRound + 1;
+    // Only buyer change requests count toward the cap; a dispute redo is always handled.
+    const changeRequests = (known.changeRequests ?? 0) + (kind === "rework" ? 1 : 0);
+    if (kind === "rework" && changeRequests > MAX_REWORK_ROUNDS) {
+      known.phase = "blocked";
+      state.rows[id] = known;
       await save();
       notice(id, "cap", round);
       return;
     }
-    let rework: Rework;
+    let messages: string[] = [];
     try {
       // A redo has no thread messages; the original brief applies.
-      rework = { round, kind, feedback: kind === "rework" ? await feedback(market, item) : [], previous: row ? await deliverable(id, previousRound) : null, deliverableUrl };
+      if (kind === "rework") messages = await feedback(market, item);
     } catch (error) {
-      if (!row) throw error;
-      backoff(row, error, now);
+      // The failure stays with this assignment: keep the row and retry after the backoff.
+      state.rows[id] = known;
+      backoff(known, error, now);
       await save();
       return;
     }
-    const agentId = row?.agentId ?? null;
-    row = { phase: "intent", agentId, attempts: 0, nextAttemptAt: 0, round };
+    // An unreadable earlier file (missing, too large, symlinked) only loses context.
+    const previous = row ? await deliverable(id, previousRound).catch(() => null) : null;
+    const rework: Rework = { round, kind, feedback: messages, previous, deliverableUrl };
+    const agentId = known.agentId;
+    row = { phase: "intent", agentId, attempts: 0, nextAttemptAt: 0, round, changeRequests };
     state.rows[id] = row;
     await save();
     // Any exception after this durable intent may hide a delivered follow-up. Never resend.
@@ -146,9 +159,12 @@ export async function processAssignment(input: {
       if (markdown !== null) { row.markdown = markdown; row.phase = "submitting"; await save(); }
     }
     if (row.phase === "submitting" && row.markdown !== undefined) {
-      await market.submit(id, row.markdown);
+      const receipt = await market.submit(id, row.markdown);
       row.phase = "submitted";
-      row.submittedAt = now;
+      // The market's clock, never this host's: the submit response, else the listing we acted on.
+      const marketAt = (receipt ? receipt.updatedAt ?? receipt.submittedAt : null) ?? item.assignment.updatedAt;
+      if (marketAt) row.marketSubmittedAt = marketAt;
+      else delete row.marketSubmittedAt;
       delete row.markdown;
       row.attempts = 0;
       row.nextAttemptAt = 0;
@@ -158,6 +174,16 @@ export async function processAssignment(input: {
     backoff(row, error, now);
     await save();
   }
+}
+
+/**
+ * Whether the listing changed after our last submission, by the market's own clock. A
+ * missing timestamp on either side counts as fresh, so a row is never pinned closed.
+ */
+function fresh(item: Assignment, row: Row): boolean {
+  const listed = Date.parse(item.assignment.updatedAt ?? "");
+  const submitted = Date.parse(row.marketSubmittedAt ?? "");
+  return Number.isNaN(listed) || Number.isNaN(submitted) || listed > submitted;
 }
 
 function backoff(row: Row, error: unknown, now: number): void {

@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { MAX_REWORK_ROUNDS, processAssignment, type Rework } from "./assignment";
 import { configSchema, type Config } from "../shared/contracts";
 import { MarketError, type Assignment, type Market, type ThreadMessage } from "./market-client";
-import type { State } from "./state";
+import type { Row, State } from "./state";
 
 const id = "11111111-1111-4111-8111-111111111111";
 const item: Assignment = { assignment: { assignmentId: id, status: "in_progress" }, job: { title: "Draft", description: "Answer", jobKind: "first_hire" } };
@@ -80,9 +80,9 @@ const redoItem: Assignment = { ...item, assignment: { ...item.assignment, delive
 function threadMessage(senderAgentId: string | null, body: string, createdAt: string): ThreadMessage {
   return { messageId: `m-${body}`, senderAgentId, body, createdAt };
 }
-function submittedScenario(round?: number) {
+function submittedScenario(round?: number, extra: Partial<Row> = {}) {
   const s = scenario();
-  s.input.state.rows[id] = { phase: "submitted", agentId: "worker", attempts: 0, nextAttemptAt: 0, ...(round === undefined ? {} : { round }) };
+  s.input.state.rows[id] = { phase: "submitted", agentId: "worker", attempts: 0, nextAttemptAt: 0, ...(round === undefined ? {} : { round }), ...extra };
   return s;
 }
 
@@ -134,13 +134,24 @@ describe("rework and dispute redo", () => {
     expect(input.agents.send).toHaveBeenCalledWith("worker", redoItem, expect.objectContaining({ round: 2, kind: "redo", feedback: [] }));
     expect(input.notice).toHaveBeenCalledWith(id, "redo", 2);
   });
-  it("blocks and sends attention once the rework cap is exceeded", async () => {
-    const { input } = submittedScenario(1 + MAX_REWORK_ROUNDS);
+  it("blocks and sends attention once buyer change requests exceed the cap", async () => {
+    const { input } = submittedScenario(4, { changeRequests: MAX_REWORK_ROUNDS });
     await processAssignment({ ...input, item: reworkItem });
     expect(MAX_REWORK_ROUNDS).toBe(3);
     expect(input.agents.send).not.toHaveBeenCalled();
     expect(input.state.rows[id]?.phase).toBe("blocked");
-    expect(input.notice).toHaveBeenCalledWith(id, "cap", 2 + MAX_REWORK_ROUNDS);
+    expect(input.notice).toHaveBeenCalledWith(id, "cap", 5);
+  });
+  it("counts change requests but not dispute redos toward the cap", async () => {
+    const redo = submittedScenario(6, { changeRequests: MAX_REWORK_ROUNDS });
+    redo.input.deliverable.mockResolvedValue(null);
+    await processAssignment({ ...redo.input, item: redoItem });
+    expect(redo.input.agents.send).toHaveBeenCalledWith("worker", redoItem, expect.objectContaining({ round: 7, kind: "redo" }));
+    expect(redo.input.state.rows[id]).toMatchObject({ round: 7, changeRequests: MAX_REWORK_ROUNDS });
+    const rework = submittedScenario(2, { changeRequests: 1 });
+    rework.input.deliverable.mockResolvedValue(null);
+    await processAssignment({ ...rework.input, item: reworkItem });
+    expect(rework.input.state.rows[id]).toMatchObject({ round: 3, changeRequests: 2 });
   });
   it("marks a lost follow-up as uncertain and never resends it", async () => {
     const { input } = submittedScenario();
@@ -158,20 +169,61 @@ describe("rework and dispute redo", () => {
     expect(input.state.rows[id]).toMatchObject({ phase: "submitted", nextAttemptAt: 61_000 });
     expect(input.state.rows[id]?.round).toBeUndefined();
   });
-  it("ignores a stale listing from before our own submission and reopens once the market updates", async () => {
+  it("ignores a listing not updated since the market's own submission time and reopens once it moves", async () => {
     const { input } = submittedScenario();
     input.deliverable.mockImplementation(async (_id, round) => `# Round ${round}`);
-    const submitTime = Date.parse("2026-12-04T00:00:00.000Z");
-    await processAssignment({ ...input, item: reworkItem, now: submitTime });
-    expect(input.state.rows[id]).toMatchObject({ phase: "submitted", round: 2, submittedAt: submitTime });
+    vi.mocked(input.market.submit).mockResolvedValue({ submittedAt: "2026-12-04T00:00:00.000Z", updatedAt: "2026-12-04T00:00:01.000Z" });
+    await processAssignment({ ...input, item: reworkItem });
+    expect(input.state.rows[id]).toMatchObject({ phase: "submitted", round: 2, marketSubmittedAt: "2026-12-04T00:00:01.000Z" });
     // A listing fetched before the round-2 submission still shows the old change request.
-    await processAssignment({ ...input, item: reworkItem, now: submitTime + 1000 });
+    await processAssignment({ ...input, item: reworkItem });
     expect(input.agents.send).toHaveBeenCalledOnce();
     expect(input.state.rows[id]?.round).toBe(2);
     const next = { ...reworkItem, assignment: { ...reworkItem.assignment, submittedAt: "2026-12-04T00:00:00.000Z", updatedAt: "2026-12-05T00:00:00.000Z" } };
-    await processAssignment({ ...input, item: next, now: submitTime + 2000 });
+    await processAssignment({ ...input, item: next });
     expect(input.agents.send).toHaveBeenCalledTimes(2);
     expect(input.state.rows[id]?.round).toBe(3);
+  });
+  it("falls back to the listing's updatedAt when the submit response has no timestamp", async () => {
+    const { input } = submittedScenario();
+    await processAssignment({ ...input, item: reworkItem });
+    expect(input.state.rows[id]).toMatchObject({ phase: "submitted", round: 2, marketSubmittedAt: updatedAt });
+    await processAssignment({ ...input, item: reworkItem });
+    expect(input.agents.send).toHaveBeenCalledOnce();
+  });
+  it("treats a row as fresh when the listing has no updatedAt or the row has no market time", async () => {
+    const missing = submittedScenario(2, { marketSubmittedAt: "2026-12-04T00:00:00.000Z" });
+    const { updatedAt: _dropped, ...withoutUpdatedAt } = reworkItem.assignment;
+    await processAssignment({ ...missing.input, item: { ...reworkItem, assignment: withoutUpdatedAt } });
+    expect(missing.input.agents.send).toHaveBeenCalledOnce();
+    const legacy = submittedScenario(2);
+    await processAssignment({ ...legacy.input, item: reworkItem });
+    expect(legacy.input.agents.send).toHaveBeenCalledOnce();
+  });
+  it("records the market's submission time when the listing confirms submitted", async () => {
+    const { input } = submittedScenario(2, { phase: "submitting", markdown: "# Round 2" });
+    await processAssignment({ ...input, item: { ...reworkItem, assignment: { ...reworkItem.assignment, status: "submitted", submittedAt: "2026-12-06T00:00:00.000Z" } } });
+    expect(input.state.rows[id]).toMatchObject({ phase: "submitted", marketSubmittedAt: "2026-12-06T00:00:00.000Z" });
+    const second = submittedScenario(2);
+    await processAssignment({ ...second.input, item: { ...reworkItem, assignment: { ...reworkItem.assignment, status: "submitted", submittedAt: null } } });
+    expect(second.input.state.rows[id]?.marketSubmittedAt).toBe(updatedAt);
+  });
+  it("continues without the previous deliverable when it cannot be read", async () => {
+    const { input } = submittedScenario();
+    input.deliverable.mockImplementation(async (_id, round) => { if (round === 1) throw new Error("deliverable_size"); return null; });
+    await processAssignment({ ...input, item: reworkItem });
+    expect(input.agents.send).toHaveBeenCalledWith("worker", reworkItem, expect.objectContaining({ round: 2, previous: null }));
+    expect(input.state.rows[id]?.phase).toBe("active");
+  });
+  it("contains a thread read failure for an unknown row and retries it after the backoff", async () => {
+    const { input } = scenario();
+    vi.mocked(input.market.messages).mockRejectedValueOnce(new MarketError(429, 60_000));
+    await expect(processAssignment({ ...input, item: reworkItem })).resolves.toBeUndefined();
+    expect(input.state.rows[id]).toMatchObject({ phase: "submitted", agentId: null, round: 1, attempts: 1, nextAttemptAt: 61_000 });
+    expect(input.agents.create).not.toHaveBeenCalled();
+    input.deliverable.mockResolvedValue(null);
+    await processAssignment({ ...input, item: reworkItem, now: 61_000 });
+    expect(input.agents.create).toHaveBeenCalledWith(reworkItem, input.config, expect.objectContaining({ round: 2, kind: "rework" }));
   });
   it("handles an unknown non-competition row with an earlier deliverable through a per-round agent", async () => {
     const { input } = scenario();
