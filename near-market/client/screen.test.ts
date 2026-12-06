@@ -4,13 +4,12 @@ import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { readDashboard, type Dashboard, type JobStatus } from "../shared/contracts";
 import { MarketScreen } from "./screen";
 
-const mocks = vi.hoisted(() => ({ data: undefined as Dashboard | undefined, read: vi.fn(), openChatOnWeb: vi.fn() }));
+const mocks = vi.hoisted(() => ({ data: undefined as Dashboard | undefined, read: vi.fn() }));
 vi.mock("react", async (original) => ({ ...await original<typeof import("react")>(), useState: (initial: unknown) => [initial, vi.fn()] }));
 vi.mock("@getpaseo/plugin/client", () => ({ useRpc: (contract: unknown) => contract === readDashboard ? mocks.read : vi.fn() }));
 vi.mock("@tanstack/react-query", () => ({ useQuery: () => ({ data: mocks.data, refetch: vi.fn() }) }));
 vi.mock("react-native", () => ({ Text: "Text", View: "View", Pressable: "Pressable" }));
 vi.mock("@getpaseo/plugin/client/ui", () => ({ ScrollView: "ScrollView" }));
-vi.mock("./web", () => ({ openChatOnWeb: mocks.openChatOnWeb }));
 
 type Props = { children?: unknown; title?: string; session?: () => void; market?: () => void; disabled?: boolean; compact?: boolean };
 function elements(node: unknown): ReactElement<Props>[] {
@@ -35,14 +34,12 @@ function screen(compact: boolean, navigation?: PluginSurfaceProps["navigation"])
     ...(navigation && { navigation }),
   }));
 }
-it("opens the assignment workspace chat for the correct agent", () => {
+it("opens the assignment agent through the host navigation SDK", () => {
   const openAgent = vi.fn();
-  mocks.openChatOnWeb.mockReturnValue(true);
   const rows = screen(false, { openAgent, openWorkspace: vi.fn() }).filter(({ props }) => "session" in props);
   expect(rows).toHaveLength(2);
   rows[0]?.props.session?.();
-  expect(mocks.openChatOnWeb).toHaveBeenCalledWith("host", "ws_1", "agent-1");
-  expect(openAgent).not.toHaveBeenCalled();
+  expect(openAgent).toHaveBeenCalledExactlyOnceWith({ agentId: "agent-1", serverId: "host" });
   expect(rows[1]?.props.session).toBeUndefined();
 });
 it("exposes the Market browser action only when the SDK supports it", () => {

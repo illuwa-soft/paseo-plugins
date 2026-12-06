@@ -5,7 +5,6 @@ import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { openMarketWorkspace, queryProfiles, readDashboard, startRework, type JobStatus, type ProfileStatus } from "../shared/contracts";
 import { phaseLabel } from "./status";
-import { openChatOnWeb } from "./web";
 
 type Colors = PluginSurfaceProps["theme"]["colors"];
 const filters = [
@@ -91,7 +90,7 @@ function JobRow({ job, colors, compact, session, market, rework, restarting }: {
       </View>
       <View style={{ flex: compact ? undefined : 1, minWidth: 0 }}>
         <Text style={heading}>입찰</Text>
-        <Metadata colors={colors}>{job.bid ? `${date(job.bid.at)} · ${money(job.bid.amount)}` : "입찰 없음"}</Metadata>
+        <Metadata colors={colors}>{job.bid ? `${date(job.bid.at)} · ${money(job.bid.amount)}` : "입찰 없음 (Test run/instant)"}</Metadata>
       </View>
       <View style={{ flex: compact ? undefined : 0.65, minWidth: 0 }}>
         <Text style={heading}>결과</Text>
@@ -188,9 +187,7 @@ export function MarketScreen({ theme, layout, navigation, host }: PluginSurfaceP
       {jobs.length === 0 && <Metadata colors={colors}>표시할 안건이 없습니다.</Metadata>}
       {jobs.map((job) => {
         const agentId = job.agentId;
-        const session = agentId && navigation ? () => {
-          if (!job.workspaceId || !openChatOnWeb(host.id, job.workspaceId, agentId)) navigation.openAgent({ agentId, serverId: host.id });
-        } : undefined;
+        const session = agentId && navigation ? () => navigation.openAgent({ agentId, serverId: host.id }) : undefined;
         return <JobRow key={job.id} job={job} colors={colors} compact={layout.compact} session={session}
           market={job.jobId && navigation?.openBrowser ? () => { void openMarket(selected, job); } : undefined}
           rework={() => { void retry(selected, job); }} restarting={restarting === job.id} />;

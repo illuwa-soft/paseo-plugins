@@ -3,21 +3,12 @@ import { constants } from "node:fs";
 import { join } from "node:path";
 import type { Config } from "../shared/contracts";
 import { MarketError, type Assignment, type Market } from "./market-client";
-import type { Row, State } from "./state";
+import type { Rework, Row, State } from "./state";
+
+export type { Rework } from "./state";
 
 /** Rework rounds allowed after the first delivery; the next request blocks the assignment. */
 export const MAX_REWORK_ROUNDS = 3;
-
-/** A round after the first: a buyer change request (rework) or a lost dispute (redo). */
-export interface Rework {
-  round: number;
-  kind: "rework" | "redo";
-  /** Buyer messages after the last submission, oldest first. Untrusted. */
-  feedback: string[];
-  /** The previous round's local deliverable, when it is still on disk. */
-  previous: string | null;
-  deliverableUrl: string | null;
-}
 
 /** Tells a person about a redo or a capped rework; the announcer decides how often. */
 export type ReworkNotice = (assignmentId: string, kind: "redo" | "cap" | "failed", round: number) => void;
@@ -81,6 +72,7 @@ export async function processAssignment(input: {
     if (row && item.assignment.status === "submitted") {
       row.phase = "submitted";
       delete row.markdown;
+      delete row.pendingRework;
       const marketAt = item.assignment.submittedAt ?? item.assignment.updatedAt;
       if (marketAt) row.marketSubmittedAt = marketAt;
       await save();
@@ -96,17 +88,24 @@ export async function processAssignment(input: {
     if (row.phase !== "blocked" && row.phase !== "uncertain") return;
     if (row.agentId && !await agents.idle(row.agentId)) return;
     if (row.phase === "uncertain") {
-      // Reuse the round's create key, or confirm its message before resuming an existing agent.
-      if (row.agentId) {
-        if (!await agents.received?.(row.agentId, id, row.round ?? 1)) return;
-      } else {
-        const round = row.round ?? 1;
-        if (round < 2) return;
+      const round = row.round ?? 1;
+      if (round < 2) return;
+      if (!row.agentId || !await agents.received?.(row.agentId, id, round)) {
         const kind = item.assignment.submittedAt ? "rework" : "redo";
-        const messages = kind === "rework" ? await feedback(market, item) : [];
-        row.agentId = await agents.create(item, config, { round, kind, feedback: messages, previous: null, deliverableUrl });
+        const rework = row.pendingRework ?? {
+          round, kind, deliverableUrl,
+          feedback: kind === "rework" ? await feedback(market, item) : [],
+          previous: await deliverable(id, round - 1).catch(() => null),
+        };
+        // The host dispatches only if the round's key has no receipt. A completed receipt
+        // acknowledges the request, while a pending or mismatched receipt rejects it.
+        try {
+          if (row.agentId) await agents.send(row.agentId, item, rework);
+          else row.agentId = await agents.create(item, config, rework);
+        } catch { return; }
       }
       row.phase = "created";
+      delete row.pendingRework;
     } else if (row.resume) {
       row.phase = row.resume;
     } else if ((row.changeRequests ?? 0) >= MAX_REWORK_ROUNDS) {
@@ -159,15 +158,16 @@ export async function processAssignment(input: {
     const previous = row ? await deliverable(id, previousRound).catch(() => null) : null;
     const rework: Rework = { round, kind, feedback: messages, previous, deliverableUrl };
     const agentId = known.agentId;
-    row = { phase: "intent", agentId, attempts: 0, nextAttemptAt: 0, round, changeRequests };
+    row = { phase: "intent", agentId, attempts: 0, nextAttemptAt: 0, round, changeRequests, pendingRework: rework };
     state.rows[id] = row;
     await save();
-    // Any exception after this durable intent may hide a delivered follow-up. Never resend.
+    // Any exception after this durable intent may hide a delivered follow-up. Leave recovery to the operator.
     try {
       if (agentId) await agents.send(agentId, item, rework);
       else row.agentId = await agents.create(item, config, rework);
     } catch { row.phase = "uncertain"; await save(); return; }
     row.phase = "created";
+    delete row.pendingRework;
     await save();
     if (kind === "redo") notice(id, "redo", round);
   }
@@ -203,6 +203,15 @@ export async function processAssignment(input: {
       const marketAt = (receipt ? receipt.updatedAt ?? receipt.submittedAt : null) ?? item.assignment.updatedAt;
       if (marketAt) row.marketSubmittedAt = marketAt;
       else delete row.marketSubmittedAt;
+      // Keep the receipt before a redo can clear submittedAt in the next listing.
+      const submittedAt = Date.parse((receipt ? receipt.submittedAt ?? receipt.updatedAt : null) ?? "");
+      if (Number.isFinite(submittedAt)) {
+        const history = (state.observations ??= {})[id] ??= [];
+        if (!history.some((event) => event.event === "submitted" && event.at === submittedAt)) {
+          history.push({ event: "submitted", at: submittedAt, round });
+          if (history.length > 100) history.splice(0, history.length - 100);
+        }
+      }
       delete row.markdown;
       row.attempts = 0;
       row.nextAttemptAt = 0;

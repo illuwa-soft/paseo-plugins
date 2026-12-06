@@ -3,6 +3,15 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 
+const reworkSchema = z.object({
+  round: z.number().int().positive(),
+  kind: z.enum(["rework", "redo"]),
+  feedback: z.array(z.string()),
+  previous: z.string().nullable(),
+  deliverableUrl: z.string().nullable(),
+});
+export type Rework = z.infer<typeof reworkSchema>;
+
 const rowSchema = z.object({
   phase: z.enum(["intent", "created", "active", "submitting", "submitted", "uncertain", "blocked"]),
   agentId: z.string().nullable(),
@@ -16,6 +25,8 @@ const rowSchema = z.object({
   marketSubmittedAt: z.string().optional(),
   // Buyer change requests handled so far; dispute redos do not count. Missing means 0.
   changeRequests: z.number().int().nonnegative().optional(),
+  // Preserve the request while its host receipt may still need to be recovered.
+  pendingRework: reworkSchema.optional(),
 });
 const deliverySchema = z.object({
   id: z.string().max(128),

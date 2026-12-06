@@ -70,7 +70,7 @@ export function assignmentAgents(host: Host, root: string): Agents {
     },
     async send(agentId, item, rework) {
       await mkdir(join(root, "deliverables"), { recursive: true, mode: 0o700 });
-      // The message id identifies this round in the persisted transcript.
+      // Paseo uses this round's message id for both its durable send receipt and the transcript.
       await host.agents.ref(agentId).send(reworkPrompt(item, rework, false), { messageId: `near-market:${item.assignment.assignmentId}:r${rework.round}` });
     },
     async idle(id) {
