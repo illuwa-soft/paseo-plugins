@@ -9,6 +9,12 @@ const rowSchema = z.object({
   attempts: z.number().int().nonnegative(),
   nextAttemptAt: z.number(),
   markdown: z.string().optional(),
+  // The delivery round: 1 for the first hire, then one more per rework or dispute redo. Missing means 1.
+  round: z.number().int().positive().optional(),
+  // The market's own time of the last submission; a listing not updated since then is stale.
+  marketSubmittedAt: z.string().optional(),
+  // Buyer change requests handled so far; dispute redos do not count. Missing means 0.
+  changeRequests: z.number().int().nonnegative().optional(),
 });
 const deliverySchema = z.object({
   id: z.string().max(128),

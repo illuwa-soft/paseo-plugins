@@ -35,9 +35,10 @@ async function scenario(overrides: { config?: Partial<Config>; readSecret?: () =
     assignments: vi.fn(async () => overrides.items ?? [item]),
     start: vi.fn(async () => {}),
     message: vi.fn(async () => {}),
+    messages: vi.fn(async () => []),
     submit: vi.fn(async () => {}),
   };
-  const agents = { create: vi.fn(async () => "worker-agent"), idle: vi.fn(async () => false) };
+  const agents = { create: vi.fn(async () => "worker-agent"), send: vi.fn(async () => {}), idle: vi.fn(async () => false) };
   const deliver = vi.fn((current: Config, delivery: Delivery) => store.locked(async () => {
     const state = await store.read("test");
     const open = async () => {

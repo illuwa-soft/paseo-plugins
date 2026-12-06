@@ -4,7 +4,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { preferences, type Config, type Status } from "../shared/contracts";
 import { assignmentAgents, ModelUnavailable, resolveModel, type Host } from "./agent";
 import { processAssignment, readDeliverable, type Agents } from "./assignment";
-import { createAnnouncer } from "./attention";
+import { createAnnouncer, createReworkAnnouncer } from "./attention";
 import { deliverEvent, HostUnavailable, oldestPending, settlePending, type Delivery, type DeliveryResult, type Worker } from "./delivery";
 import { MarketClient, readToken, VaultLocked, MarketError, type Market } from "./market-client";
 import { StateStore, type State } from "./state";
@@ -34,6 +34,7 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
   let turnTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingNoticed = false;
   const announce = createAnnouncer(server.notifications);
+  const notice = createReworkAnnouncer(server.notifications);
   let status: Status = { phase: "waiting-for-host", lastPollAt: null, nextPollAt: null, assignments: [] };
   // Polling and webhook deliveries take the state lock one at a time inside this process;
   // StateStore.locked still refuses a second process.
@@ -52,7 +53,7 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
     const currentHost = host;
     const resolvedConfig = { ...config, model: await resolveModel(currentHost.providers, config.provider, config.model, store.root) };
     const market = await deps.market(config);
-    return { market, agents: deps.agents(currentHost, store.root), config: resolvedConfig, deliverable: (id) => readDeliverable(store.root, id) };
+    return { market, agents: deps.agents(currentHost, store.root), config: resolvedConfig, deliverable: (id, round) => readDeliverable(store.root, id, round) };
   }
   // Reads without the lock: StateStore.write renames atomically, and this only decides a notification.
   async function noticePending(config: Config): Promise<void> {
@@ -85,7 +86,7 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
         if (stopped) break;
         await serial(() => store.locked(async () => {
           const state = await store.read(account(config));
-          await processAssignment({ item, state, config: worker.config, market: worker.market, agents: worker.agents, save: () => store.write(state), deliverable: worker.deliverable, now: Date.now() });
+          await processAssignment({ item, state, config: worker.config, market: worker.market, agents: worker.agents, save: () => store.write(state), deliverable: worker.deliverable, now: Date.now(), notice });
           remember(state);
         }));
       }
@@ -150,12 +151,15 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
   void tick();
   return {
     settings,
-    deliver(config: Config, delivery: Delivery): Promise<DeliveryResult> {
-      return serial(() => store.locked(async () => {
+    async deliver(config: Config, delivery: Delivery): Promise<DeliveryResult> {
+      const result = await serial(() => store.locked(async () => {
         const state = await store.read(account(config));
-        try { return await deliverEvent({ state, save: () => store.write(state), now: Date.now(), pollingEnabled: config.enabled, open: () => open(config) }, delivery); }
+        try { return await deliverEvent({ state, save: () => store.write(state), now: Date.now(), pollingEnabled: config.enabled, open: () => open(config), notice }, delivery); }
         finally { remember(state); }
       }));
+      // Woken after the lock is released, so the tick does not wait on this delivery.
+      if (result.kind === "done" && result.wake && !stopped) wake();
+      return result;
     },
     remember: adopt,
     announce,
