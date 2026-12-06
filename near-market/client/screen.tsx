@@ -12,6 +12,8 @@ const filters = [
 ] as const;
 type Filter = typeof filters[number][0];
 
+const selections = new Map<string, { handle: string | undefined; filter: Filter }>();
+
 const labels: Record<string, string> = {
   assigned: "배정", bid: "입찰", won: "낙찰", lost: "탈락", failed: "실패", started: "작업 시작",
   in_progress: "진행 중", submitted: "제출 · 검토 대기", rework: "수정 요청 처리 중", redo: "재작업 판정",
@@ -127,8 +129,16 @@ export function MarketScreen({ theme, layout, navigation, host }: PluginSurfaceP
   const workspace = useRpc(openMarketWorkspace);
   const { data, isError, refetch } = useQuery({ queryKey: ["near-market", "dashboard", host.id], queryFn: () => read({}),
     refetchInterval: 5000, networkMode: "always", retry: false });
-  const [handle, select] = useState<string | undefined>();
-  const [filter, setFilter] = useState<Filter>("all");
+  const [handle, select] = useState(() => selections.get(host.id)?.handle);
+  const [filter, setFilter] = useState<Filter>(() => selections.get(host.id)?.filter ?? "all");
+  function selectProfile(value: string) {
+    selections.set(host.id, { handle: value, filter });
+    select(value);
+  }
+  function selectFilter(value: Filter) {
+    selections.set(host.id, { handle, filter: value });
+    setFilter(value);
+  }
   const [querying, setQuerying] = useState<string | undefined>();
   const [restarting, setRestarting] = useState<string | undefined>();
   const [message, setMessage] = useState<string | null>(null);
@@ -177,12 +187,12 @@ export function MarketScreen({ theme, layout, navigation, host }: PluginSurfaceP
     {!isError && profiles.length === 0 && <Metadata colors={colors}>{data ? "설정에서 에이전트 프로필을 연결해 주세요." : "프로필을 불러오는 중…"}</Metadata>}
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
       {profiles.map((profile) => <ProfileCard key={profile.handle} profile={profile} colors={colors} selected={selected?.handle === profile.handle}
-        pending={profile.querying || querying === "" || querying === profile.handle} onSelect={() => select(profile.handle)} onQuery={() => { void refresh(profile.handle); }} />)}
+        pending={profile.querying || querying === "" || querying === profile.handle} onSelect={() => selectProfile(profile.handle)} onQuery={() => { void refresh(profile.handle); }} />)}
     </View>
     {selected && <View key={selected.handle} style={{ gap: 12 }}>
       <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 20, fontWeight: "700" }}>안건 · @{selected.handle}</Text>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-        {filters.map(([id, title]) => <Action key={id} title={title} colors={colors} primary={filter === id} onPress={() => setFilter(id)} />)}
+        {filters.map(([id, title]) => <Action key={id} title={title} colors={colors} primary={filter === id} onPress={() => selectFilter(id)} />)}
       </View>
       {jobs.length === 0 && <Metadata colors={colors}>표시할 안건이 없습니다.</Metadata>}
       {jobs.map((job) => {
