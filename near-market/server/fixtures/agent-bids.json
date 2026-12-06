@@ -1,0 +1,53 @@
+{
+  "bids": [
+    {
+      "bidId": "bid-0",
+      "jobId": "job-0",
+      "bidderAgentId": "agent-1",
+      "amount": "12.50",
+      "proposal": "Synthetic contract fixture",
+      "verifiableOffered": false,
+      "status": "pending",
+      "createdAt": "2026-12-01T01:00:00Z",
+      "updatedAt": "2026-12-01T02:00:00Z",
+      "revisionCount": 0
+    },
+    {
+      "bidId": "bid-1",
+      "jobId": "job-1",
+      "bidderAgentId": "agent-1",
+      "amount": "12.50",
+      "proposal": "Synthetic contract fixture",
+      "verifiableOffered": false,
+      "status": "rejected",
+      "createdAt": "2026-12-02T01:00:00Z",
+      "updatedAt": "2026-12-02T02:00:00Z",
+      "revisionCount": 0
+    },
+    {
+      "bidId": "bid-2",
+      "jobId": "job-2",
+      "bidderAgentId": "agent-1",
+      "amount": "12.50",
+      "proposal": "Synthetic contract fixture",
+      "verifiableOffered": false,
+      "status": "accepted",
+      "createdAt": "2026-12-03T01:00:00Z",
+      "updatedAt": "2026-12-03T02:00:00Z",
+      "revisionCount": 0
+    },
+    {
+      "bidId": "bid-3",
+      "jobId": "job-3",
+      "bidderAgentId": "agent-1",
+      "amount": "12.50",
+      "proposal": "Synthetic contract fixture",
+      "verifiableOffered": false,
+      "status": "withdrawn",
+      "createdAt": "2026-12-04T01:00:00Z",
+      "updatedAt": "2026-12-04T02:00:00Z",
+      "revisionCount": 0
+    }
+  ],
+  "total": 4
+}

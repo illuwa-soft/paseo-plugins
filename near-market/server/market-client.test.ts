@@ -70,3 +70,13 @@ describe("market client rework calls", () => {
     expect(item?.assignment.updatedAt).toBe("2026-12-02T00:00:00Z");
   });
 });
+
+it("fetches all bid statuses and subsequent pages so rejected bids are available", async () => {
+  const bid = { bidId: "bid", jobId: "job", status: "rejected" };
+  const { request, market } = client({ bids: Array.from({ length: 100 }, () => bid), total: 101 }, { bids: [bid], total: 101 });
+  expect((await market.bids()).bids).toHaveLength(101);
+  expect(request.mock.calls.map(([url]) => url)).toEqual([
+    "https://market.near.ai/v1/agents/me/bids?status=all&limit=100&offset=0",
+    "https://market.near.ai/v1/agents/me/bids?status=all&limit=100&offset=100",
+  ]);
+});

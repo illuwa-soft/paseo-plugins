@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
+import { Icon } from "@getpaseo/plugin/client/react-native";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { openMarketWorkspace, queryProfiles, readDashboard, startRework, type JobStatus, type ProfileStatus } from "../shared/contracts";
@@ -8,11 +9,20 @@ import { phaseLabel } from "./status";
 
 type Colors = PluginSurfaceProps["theme"]["colors"];
 const filters = [
-  ["all", "전체"], ["action", "조치 필요"], ["progress", "진행 중"], ["finished", "끝남"],
+  ["action", "조치 필요"], ["progress", "진행 중"], ["finished", "끝남"], ["all", "전체"],
 ] as const;
 type Filter = typeof filters[number][0];
 
-const selections = new Map<string, { handle: string | undefined; filter: Filter }>();
+type BidFilter = "progress" | "lost" | "all";
+type ListSelection = { filter: Filter; page: number; bidFilter: BidFilter; bidPage: number };
+const defaults: ListSelection = { filter: "all", page: 1, bidFilter: "progress", bidPage: 1 };
+const selections = new Map<string, { handle: string | undefined; lists: Record<string, ListSelection> }>();
+const bidFilters = [["progress", "진행 중"], ["lost", "낙찰 실패"], ["all", "전체"]] as const;
+export function pageRows<T>(rows: T[], requested: number) {
+  const pages = Math.max(1, Math.ceil(rows.length / 8));
+  const page = Math.min(Math.max(1, requested), pages);
+  return { rows: rows.slice((page - 1) * 8, page * 8), page, pages };
+}
 
 const labels: Record<string, string> = {
   assigned: "배정", bid: "입찰", won: "낙찰", lost: "탈락", failed: "실패", started: "작업 시작",
@@ -20,7 +30,7 @@ const labels: Record<string, string> = {
   disputed: "분쟁", dispute_resolved: "분쟁 판정", accepted: "완료 · 수락", cancelled: "취소",
   "hire.created": "배정", "hire.changes_requested": "수정 요청", "message.created": "Market 메시지",
   "hire.accepted": "수락", "hire.disputed": "분쟁", "hire.dispute_resolved": "분쟁 판정", "hire.refunded": "환불",
-  open: "입찰 진행 중", pending: "입찰 결과 대기", rejected: "탈락",
+  open: "입찰 진행 중", pending: "입찰 결과 대기", rejected: "탈락", withdrawn: "철회",
 };
 
 function label(state: string) { return labels[state] ?? phaseLabel(state); }
@@ -31,7 +41,7 @@ function Action({ title, onPress, colors, disabled = false, primary = false }: {
   title: string; onPress: () => void; colors: Colors; disabled?: boolean; primary?: boolean;
 }) {
   return <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
-    style={{ opacity: disabled ? 0.55 : 1, minHeight: 40, paddingHorizontal: 12, justifyContent: "center", borderRadius: 8,
+    style={{ opacity: disabled ? 0.55 : 1, minHeight: 32, paddingHorizontal: 12, justifyContent: "center", borderRadius: 8,
       borderWidth: 1, borderColor: primary ? colors.accent : colors.border, backgroundColor: primary ? colors.accent : colors.surface1 }}>
     <Text style={{ color: primary ? colors.accentForeground : colors.foreground, fontWeight: "600" }}>{title}</Text>
   </Pressable>;
@@ -50,30 +60,23 @@ function ProfileCard({ profile, selected, colors, onSelect, onQuery, pending }: 
   const progress = profile.jobs.filter((job) => job.group === "progress").length;
   const completed = profile.jobs.filter((job) => job.state === "accepted").length;
   const disputes = profile.jobs.filter((job) => job.state === "disputed").length;
-  return <View style={{ flexGrow: 1, flexBasis: 280, minWidth: 0, borderWidth: 1, borderRadius: 12, borderColor: selected ? colors.accent : colors.border, backgroundColor: colors.surface1 }}>
-    <Pressable accessibilityRole="button" accessibilityState={{ selected }} onPress={onSelect} style={{ padding: 16, gap: 10 }}>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-        <Text style={{ fontSize: 18, fontWeight: "700", color: colors.foreground }}>@{profile.handle}</Text>
-        <Text style={{ color, fontSize: 13, fontWeight: "600" }}>{badge}</Text>
-      </View>
-      <Metadata colors={colors}>{profile.category || "카테고리 미설정"}</Metadata>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 18 }}>
-        {([["진행 중", progress], ["완료", completed], ["분쟁", disputes], ["열린 입찰", profile.openBids ?? "—"]] as const).map(([title, count]) =>
-          <View key={title}>
-            <Text style={{ color: colors.foreground, fontSize: 19, fontWeight: "700" }}>{count}</Text>
-            <Metadata colors={colors}>{title}</Metadata>
-          </View>)}
-      </View>
-      <View style={{ paddingTop: 8, borderTopWidth: 1, borderColor: colors.border }}>
-        <Metadata colors={colors}>웹훅 · {label(profile.webhook?.phase ?? "starting")} · 마지막 수신 {date(profile.webhook?.lastDeliveryAt)}</Metadata>
-        <Metadata colors={colors}>폴링 · 마지막 {date(profile.lastPollAt)}</Metadata>
-        <Metadata colors={colors}>다음 {date(profile.nextPollAt)}</Metadata>
-      </View>
+  const clock = (at: number | null) => at === null ? "—" : new Date(at).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false });
+  return <View style={{ flexDirection: "row", alignItems: "center", gap: 8, padding: 8, borderWidth: 1, borderRadius: 8,
+    borderColor: selected ? colors.accent : colors.border, backgroundColor: colors.surface1 }}>
+    <Pressable accessibilityRole="button" accessibilityState={{ selected }} onPress={onSelect} style={{ flex: 1, minWidth: 0 }}>
+      <Text style={{ color: colors.foreground, fontSize: 13, lineHeight: 20 }}>@{profile.handle} · <Text style={{ color }}>{badge}</Text> · 진행 {progress} · 완료 {completed} · 분쟁 {disputes} · 열린 입찰 {profile.openBids ?? "—"} · 폴링 {clock(profile.lastPollAt)} / 다음 {clock(profile.nextPollAt)}</Text>
     </Pressable>
-    <View style={{ alignSelf: "flex-start", paddingHorizontal: 16, paddingBottom: 14 }}>
-      <Action title={pending ? "조회 중…" : "지금 조회"} colors={colors} disabled={pending} onPress={onQuery} />
-    </View>
+    <Action title={pending ? "조회 중…" : "지금 조회"} colors={colors} disabled={pending} onPress={onQuery} />
   </View>;
+}
+
+function RowAction({ title, icon, colors, onPress, disabled = false }: {
+  title: string; icon: "MessageSquare" | "ExternalLink" | "RotateCcw"; colors: Colors; onPress: () => void; disabled?: boolean;
+}) {
+  return <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
+    style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center", opacity: disabled ? 0.45 : 1 }}>
+    <Icon name={icon} size={16} color={colors.foreground} />
+  </Pressable>;
 }
 
 function JobRow({ job, colors, compact, session, market, rework, restarting }: {
@@ -82,32 +85,22 @@ function JobRow({ job, colors, compact, session, market, rework, restarting }: {
 }) {
   const [expanded, setExpanded] = useState(false);
   const heading = { color: colors.foreground, fontWeight: "700" as const };
-  return <View style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 10, backgroundColor: colors.surface1, padding: 14, gap: 10 }}>
-    <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => setExpanded(!expanded)}
-      style={{ flexDirection: compact ? "column" : "row", gap: 10 }}>
-      <View style={{ flex: compact ? undefined : 1.5, minWidth: 0 }}>
-        <Text style={heading}>{expanded ? "▾" : "▸"} {job.title}</Text>
-        {job.amount && <Metadata colors={colors}>{money(job.amount)}</Metadata>}
-        {job.round && <Metadata colors={colors}>{job.round}회차 · 수정 요청 {job.changes}/3{job.testRun ? " · Test run" : ""}</Metadata>}
+  return <View style={{ borderBottomWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, paddingHorizontal: 8, paddingVertical: 6 }}>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => setExpanded(!expanded)} style={{ flex: 1, minWidth: 0 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <Text numberOfLines={1} style={{ ...heading, flexShrink: 1, lineHeight: 20 }}>{expanded ? "▾" : "▸"} {job.title}</Text>
+          <Text style={{ color: job.group === "action" ? colors.statusWarning : colors.foregroundMuted, backgroundColor: colors.surface0, borderRadius: 4, paddingHorizontal: 4, fontSize: 11 }}>{!job.assignmentId && job.state === "accepted" ? "낙찰" : label(job.state)}</Text>
+        </View>
+        <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 20, color: colors.foregroundMuted }}>
+          {job.assignmentId ? `${job.round ?? "—"}회차 · 수정 요청 ${job.changes}/3 · 자동 수락 ${date(job.autoAcceptAt)}` : `${money(job.bid?.amount ?? null)} · ${date(job.bid?.at)}`}
+        </Text>
+      </Pressable>
+      <View style={{ flexDirection: "row" }}>
+        {job.assignmentId && <RowAction title="세션 열기" icon="MessageSquare" colors={colors} disabled={!session} onPress={session ?? (() => {})} />}
+        {market && <RowAction title="market에서 보기" icon="ExternalLink" colors={colors} onPress={market} />}
+        {job.canRework && <RowAction title={restarting ? "재작업 확인 중…" : "재작업 시작"} icon="RotateCcw" colors={colors} disabled={restarting} onPress={rework} />}
       </View>
-      <View style={{ flex: compact ? undefined : 1, minWidth: 0 }}>
-        <Text style={heading}>입찰</Text>
-        <Metadata colors={colors}>{job.bid ? `${date(job.bid.at)} · ${money(job.bid.amount)}` : "입찰 없음 (Test run/instant)"}</Metadata>
-      </View>
-      <View style={{ flex: compact ? undefined : 0.65, minWidth: 0 }}>
-        <Text style={heading}>결과</Text>
-        <Metadata colors={colors}>{job.result ? label(job.result) : "대기"}</Metadata>
-      </View>
-      <View style={{ flex: compact ? undefined : 1, minWidth: 0 }}>
-        <Text style={heading}>현재 상태</Text>
-        <Metadata colors={colors}>{label(job.state)}</Metadata>
-        {job.autoAcceptAt !== null && job.state === "submitted" && <Metadata colors={colors}>자동 수락 {date(job.autoAcceptAt)}</Metadata>}
-      </View>
-    </Pressable>
-    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-      <Action title="세션 열기" colors={colors} disabled={!session} onPress={session ?? (() => {})} />
-      {market && <Action title="market에서 보기" colors={colors} onPress={market} />}
-      <Action title={restarting ? "재작업 확인 중…" : "재작업 시작"} colors={colors} disabled={!job.canRework || restarting} onPress={rework} />
     </View>
     {expanded && <View style={{ borderTopWidth: 1, borderColor: colors.border, paddingTop: 10, gap: 6 }}>
       <Text accessibilityRole="header" style={heading}>진행 이력</Text>
@@ -130,21 +123,26 @@ export function MarketScreen({ theme, layout, navigation, host }: PluginSurfaceP
   const { data, isError, refetch } = useQuery({ queryKey: ["near-market", "dashboard", host.id], queryFn: () => read({}),
     refetchInterval: 5000, networkMode: "always", retry: false });
   const [handle, select] = useState(() => selections.get(host.id)?.handle);
-  const [filter, setFilter] = useState<Filter>(() => selections.get(host.id)?.filter ?? "all");
+  const [lists, setLists] = useState<Record<string, ListSelection>>(() => selections.get(host.id)?.lists ?? {});
   function selectProfile(value: string) {
-    selections.set(host.id, { handle: value, filter });
+    selections.set(host.id, { handle: value, lists });
     select(value);
-  }
-  function selectFilter(value: Filter) {
-    selections.set(host.id, { handle, filter: value });
-    setFilter(value);
   }
   const [querying, setQuerying] = useState<string | undefined>();
   const [restarting, setRestarting] = useState<string | undefined>();
   const [message, setMessage] = useState<string | null>(null);
   const profiles = data?.profiles ?? [];
   const selected = profiles.find((profile) => profile.handle === handle) ?? profiles[0];
-  const jobs = selected?.jobs.filter((job) => filter === "all" || job.group === filter) ?? [];
+  const selection = (selected && lists[selected.handle]) ?? defaults;
+  const { filter, bidFilter } = selection;
+  function updateSelection(patch: Partial<ListSelection>) {
+    if (!selected) return;
+    const next = { ...lists, [selected.handle]: { ...selection, ...patch } };
+    selections.set(host.id, { handle: selected.handle, lists: next });
+    setLists(next);
+  }
+  const jobs = pageRows(selected?.jobs.filter((job) => filter === "all" || job.group === filter) ?? [], selection.page);
+  const bids = pageRows(selected?.bids.filter((bid) => bidFilter === "all" || (bidFilter === "lost" ? bid.result === "lost" : bid.state === "pending")) ?? [], selection.bidPage);
   const inProgress = querying !== undefined || profiles.some((profile) => profile.querying);
 
   async function refresh(target?: string) {
@@ -185,23 +183,33 @@ export function MarketScreen({ theme, layout, navigation, host }: PluginSurfaceP
     {message && <Text accessibilityRole="alert" style={{ color: colors.statusWarning }}>{message}</Text>}
     {isError && <Text accessibilityRole="alert" style={{ color: colors.statusDanger }}>NEAR Market 상태를 불러오지 못했습니다.</Text>}
     {!isError && profiles.length === 0 && <Metadata colors={colors}>{data ? "설정에서 에이전트 프로필을 연결해 주세요." : "프로필을 불러오는 중…"}</Metadata>}
-    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
+    <View style={{ gap: 8 }}>
       {profiles.map((profile) => <ProfileCard key={profile.handle} profile={profile} colors={colors} selected={selected?.handle === profile.handle}
         pending={profile.querying || querying === "" || querying === profile.handle} onSelect={() => selectProfile(profile.handle)} onQuery={() => { void refresh(profile.handle); }} />)}
     </View>
-    {selected && <View key={selected.handle} style={{ gap: 12 }}>
-      <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 20, fontWeight: "700" }}>안건 · @{selected.handle}</Text>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-        {filters.map(([id, title]) => <Action key={id} title={title} colors={colors} primary={filter === id} onPress={() => selectFilter(id)} />)}
-      </View>
-      {jobs.length === 0 && <Metadata colors={colors}>표시할 안건이 없습니다.</Metadata>}
-      {jobs.map((job) => {
-        const agentId = job.agentId;
-        const session = agentId && navigation ? () => navigation.openAgent({ agentId, serverId: host.id }) : undefined;
-        return <JobRow key={job.id} job={job} colors={colors} compact={layout.compact} session={session}
-          market={job.jobId && navigation?.openBrowser ? () => { void openMarket(selected, job); } : undefined}
-          rework={() => { void retry(selected, job); }} restarting={restarting === job.id} />;
-      })}
+    {selected && <View key={selected.handle} style={{ flexDirection: layout.compact ? "column" : "row", flexWrap: layout.compact ? "nowrap" : "wrap", gap: 16 }}>
+      {([{ title: "입찰", kind: "bids", data: bids, tabs: bidFilters, current: bidFilter },
+        { title: "수주", kind: "jobs", data: jobs, tabs: filters, current: filter }] as const).map((list) =>
+        <View key={list.kind} style={{ flexGrow: 1, flexBasis: layout.compact ? "auto" : 420, width: layout.compact ? "100%" : undefined, minWidth: 0, gap: 8 }}>
+          <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 18, fontWeight: "700" }}>{list.title} · @{selected.handle}</Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
+            {list.tabs.map(([id, title]) => <Action key={id} title={title} colors={colors} primary={list.current === id}
+              onPress={() => list.kind === "bids" ? updateSelection({ bidFilter: id as BidFilter, bidPage: 1 }) : updateSelection({ filter: id as Filter, page: 1 })} />)}
+          </View>
+          {list.data.rows.length === 0 && <Metadata colors={colors}>표시할 {list.title === "입찰" ? "입찰이" : "수주가"} 없습니다.</Metadata>}
+          {list.data.rows.map((job) => {
+            const agentId = job.agentId;
+            const session = agentId && navigation ? () => navigation.openAgent({ agentId, serverId: host.id }) : undefined;
+            return <JobRow key={job.id} job={job} colors={colors} compact={layout.compact} session={session}
+              market={job.jobId && navigation?.openBrowser ? () => { void openMarket(selected, job); } : undefined}
+              rework={() => { void retry(selected, job); }} restarting={restarting === job.id} />;
+          })}
+          {list.data.rows.length > 0 && <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <Action title="이전" colors={colors} disabled={list.data.page === 1} onPress={() => updateSelection(list.kind === "bids" ? { bidPage: list.data.page - 1 } : { page: list.data.page - 1 })} />
+            <Metadata colors={colors}>{list.data.page} / {list.data.pages}</Metadata>
+            <Action title="다음" colors={colors} disabled={list.data.page === list.data.pages} onPress={() => updateSelection(list.kind === "bids" ? { bidPage: list.data.page + 1 } : { page: list.data.page + 1 })} />
+          </View>}
+        </View>)}
     </View>}
   </ScrollView>;
 }

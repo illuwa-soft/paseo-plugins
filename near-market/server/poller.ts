@@ -40,7 +40,7 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
   let requested = false;
   let connection: ProfileStatus["connection"] = null;
   let workspaceId: string | null = null;
-  let snapshot: Pick<ProfileStatus, "jobs" | "openBids"> = { jobs: [], openBids: null };
+  let snapshot: Pick<ProfileStatus, "jobs" | "bids" | "openBids"> = { jobs: [], bids: [], openBids: null };
   let pair: { items: Assignment[]; bids: Bids } | undefined;
   let failures = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;

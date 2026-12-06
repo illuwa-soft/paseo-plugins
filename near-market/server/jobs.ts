@@ -7,12 +7,10 @@ import type { Row, State } from "./state";
 const bidSchema = z.object({
   bidId: z.string().optional().catch(undefined),
   jobId: z.string().optional().catch(undefined),
-  job: z.object({ jobId: z.string().optional(), title: z.string().optional() }).optional().catch(undefined),
   status: z.string().optional().catch(undefined),
   createdAt: z.string().optional().catch(undefined),
   updatedAt: z.string().optional().catch(undefined),
   amount: z.union([z.string(), z.number()]).optional().catch(undefined),
-  token: z.string().optional().catch(undefined),
 });
 type Bid = z.infer<typeof bidSchema>;
 type History = JobStatus["history"];
@@ -69,7 +67,7 @@ function assignedJob(item: Assignment, bid: Bid | undefined, state: State): JobS
   return {
     id: jobId ?? a.assignmentId, jobId, assignmentId: a.assignmentId, title: job.title,
     amount: amount(a.escrowAmount, a.escrowToken),
-    bid: a.bidId || bid ? { at: time(bid?.createdAt), amount: amount(bid?.amount, bid?.token) } : null,
+    bid: a.bidId || bid ? { at: time(bid?.createdAt), amount: amount(bid?.amount) } : null,
     result: stopped ? "failed" : a.bidId ? "won" : "assigned",
     state: stopped ? row.phase : status,
     group: stopped || status === "disputed" || status === "redo" ? "action" : finished ? "finished" : "progress",
@@ -80,8 +78,8 @@ function assignedJob(item: Assignment, bid: Bid | undefined, state: State): JobS
     history: history.sort((a, b) => a.at - b.at),
   };
 }
-function bidKey(bid: Bid): string | undefined { return bid.jobId ?? bid.job?.jobId; }
-const open = (bid: Bid) => ["open", "pending", "active", "submitted"].includes(bid.status ?? "");
+function bidKey(bid: Bid): string | undefined { return bid.jobId; }
+const open = (bid: Bid) => bid.status === "pending";
 
 export function projectJobs(items: Assignment[], bids: Bids, state: State) {
   const parsed = bids.bids.flatMap((raw) => {
@@ -109,23 +107,23 @@ export function projectJobs(items: Assignment[], bids: Bids, state: State) {
     }
     jobs.set(job.id, job);
   }
-  for (const [jobId, bid] of byJob) {
-    if (jobs.has(jobId)) continue;
+  // AgentBidView has no title or currency; only an assignment can supply a known title.
+  const titles = new Map(items.map((item) => [item.assignment.jobId ?? item.job.jobId, item.job.title]));
+  const bidRows: JobStatus[] = parsed.flatMap<JobStatus>((bid) => {
+    if (!bid.bidId || !bid.jobId) return [];
     const history: History = [];
     append(history, "bid", time(bid.createdAt));
-    const result = ["lost", "rejected", "declined"].includes(bid.status ?? "") ? "lost"
-      : ["won", "accepted"].includes(bid.status ?? "") ? "won"
-      : bid.status === "failed" ? "failed" : null;
+    const result = bid.status === "accepted" ? "won" : ["rejected", "withdrawn"].includes(bid.status ?? "") ? "lost" : null;
     if (result) append(history, result, time(bid.updatedAt));
-    jobs.set(jobId, {
-      id: jobId, jobId, assignmentId: null, title: bid.job?.title ?? jobId, amount: null,
-      bid: { at: time(bid.createdAt), amount: amount(bid.amount, bid.token) }, result,
-      state: bid.status ?? "bid", group: result ? "finished" : "progress",
+    return [{
+      id: bid.bidId, jobId: bid.jobId, assignmentId: null, title: titles.get(bid.jobId) ?? bid.jobId, amount: null,
+      bid: { at: time(bid.createdAt), amount: amount(bid.amount) }, result,
+      state: bid.status ?? "bid", group: bid.status === "pending" ? "progress" : "finished",
       round: null, changes: 0, testRun: false, autoAcceptAt: null, agentId: null,
       workspaceId: null, canRework: false, history,
-    });
-  }
+    }];
+  }).sort((a, b) => (b.bid?.at ?? 0) - (a.bid?.at ?? 0));
   const counted = parsed.filter(open).length;
   const unknown = parsed.some((bid) => !bid.status) || parsed.length < bids.bids.length || bids.total > bids.bids.length;
-  return { jobs: [...jobs.values()].reverse(), openBids: unknown ? null : counted };
+  return { jobs: [...jobs.values()].reverse(), bids: bidRows, openBids: unknown ? null : counted };
 }

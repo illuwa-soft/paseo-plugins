@@ -98,7 +98,14 @@ export class MarketClient implements Market {
       if (page.assignments.length < ASSIGNMENTS_PAGE_SIZE) return items;
     }
   }
-  async bids(): Promise<Bids> { return bidsSchema.parse(await this.call("agents/me/bids")); }
+  async bids(): Promise<Bids> {
+    const bids: unknown[] = [];
+    for (let offset = 0; ; offset += 100) {
+      const page = bidsSchema.parse(await this.call(`agents/me/bids?status=all&limit=100&offset=${offset}`));
+      bids.push(...page.bids);
+      if (page.bids.length < 100 || bids.length >= page.total) return { bids, total: page.total };
+    }
+  }
   async start(id: string): Promise<void> { await this.call(`assignments/${id}/start`, {}); }
   async message(id: string, round: number): Promise<void> {
     // Round 1 keeps the id used before rework support, so an upgrade never posts it twice.
