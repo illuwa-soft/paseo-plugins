@@ -1,9 +1,9 @@
-import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { expiryBases } from "../../shared/approval";
 import { attemptStates, bidIdSchema, comparison, marketErrorView, outcomeBases, readbackFindings } from "../../shared/submission";
+import { replaceAtomically } from "../durable";
 import { StateStore } from "../state";
 
 /** The ledger file inside a profile's ledger directory. */
@@ -187,15 +187,9 @@ export class ApprovalLedger {
   }
 
   private async commit(text: string): Promise<void> {
-    const temporary = join(this.root, `.ledger-${randomUUID()}.tmp`);
-    try {
-      const file = await open(temporary, "wx", 0o600);
-      try { await file.writeFile(text); await file.sync(); } finally { await file.close(); }
-      await this.hooks.beforeCommit?.();
-      await rename(temporary, this.file);
-      await this.hooks.afterRename?.();
-      const directory = await open(this.root, "r");
-      try { await directory.sync(); } finally { await directory.close(); }
-    } finally { await rm(temporary, { force: true }); }
+    await replaceAtomically(this.root, this.file, text, {
+      staged: { prefix: ".ledger-", suffix: ".tmp" }, syncDirectory: true,
+      hooks: { beforePlace: async () => { await this.hooks.beforeCommit?.(); }, afterPlace: async () => { await this.hooks.afterRename?.(); } },
+    });
   }
 }

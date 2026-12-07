@@ -1,10 +1,10 @@
-import { link, mkdir, open, readdir, readFile, rename, rm, unlink } from "node:fs/promises";
+import { readdir, readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { nonNegativeDecimal } from "../../shared/economics";
 import { claimStates, type ResearchBudget, type ResearchCost } from "../../shared/research";
 import { rejectionCodes, researchResult, stateReasons, CHECKPOINT_FILE, RESULT_FILE, type ResearchResult } from "../../shared/research-status";
+import { replaceAtomically, writeOnce } from "../durable";
 import { workerRoot } from "../poller";
 import { canonical, sha256 } from "../recommend/canonical";
 import type { ClaimKeyParts, StoredBundle } from "./bundle";
@@ -21,19 +21,8 @@ export function researchRelative(handle: string): string {
 
 const isCode = (error: unknown, code: string) => error instanceof Error && "code" in error && error.code === code;
 
-/** Writes `text` to a fresh temporary file in `directory` and fsyncs it; the caller links or renames it. */
-async function staged<T>(directory: string, text: string, place: (temporary: string) => Promise<T>): Promise<T> {
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  const temporary = join(directory, `.tmp-${randomUUID()}`);
-  try {
-    const file = await open(temporary, "wx", 0o600);
-    try { await file.writeFile(text); await file.sync(); } finally { await file.close(); }
-    const result = await place(temporary);
-    const handle = await open(directory, "r");
-    try { await handle.sync(); } finally { await handle.close(); }
-    return result;
-  } finally { await rm(temporary, { force: true }); }
-}
+/** Research files share one staged-file shape: `.tmp-` names, the directory created and always synced. */
+const RESEARCH = { staged: { prefix: ".tmp-" }, createDirectory: true } as const;
 
 /**
  * Bundles by their hash. A bundle is written once and never replaced: `link` fails with EEXIST for
@@ -44,10 +33,7 @@ export class BundleStore {
   private get directory() { return join(this.root, "bundles"); }
 
   async save(bundle: StoredBundle): Promise<void> {
-    await staged(this.directory, JSON.stringify(bundle), async (temporary) => {
-      try { await link(temporary, join(this.directory, `${bundle.bundleHash}.json`)); }
-      catch (error) { if (!isCode(error, "EEXIST")) throw error; }
-    });
+    await writeOnce(this.directory, join(this.directory, `${bundle.bundleHash}.json`), JSON.stringify(bundle), { ...RESEARCH, syncDirectory: "always" });
   }
 
   /** Reads a bundle back and checks that its content still hashes to its name. */
@@ -127,10 +113,7 @@ export class ClaimStore {
     const at = this.now().toISOString();
     const claim: Claim = { schema: "near-market.research-claim.v1", claimKey, key, bundleHash, state: "starting", agentId: null, cost: claimCost, createdAt: at, updatedAt: at, error: null,
       attemptNumber: 1, attemptId: attemptIdOf(claimKey, 1), attemptStartedAt: at, previous: [] };
-    const won = await staged(this.directory, JSON.stringify(claim), async (temporary) => {
-      try { await link(temporary, this.path(claimKey)); return true; }
-      catch (error) { if (isCode(error, "EEXIST")) return false; throw error; }
-    });
+    const won = await writeOnce(this.directory, this.path(claimKey), JSON.stringify(claim), { ...RESEARCH, syncDirectory: "always" });
     if (won) return { won: true, claim };
     const existing = await this.read(claimKey);
     if (!existing) throw new Error("claim_vanished");
@@ -139,7 +122,7 @@ export class ClaimStore {
 
   async update(claim: Claim, patch: Partial<Pick<Claim, "state" | "agentId" | "cost" | "error" | "attemptNumber" | "attemptId" | "attemptStartedAt" | "previous">>): Promise<Claim> {
     const next = claimSchema.parse({ ...claim, ...patch, updatedAt: this.now().toISOString() });
-    await staged(this.directory, JSON.stringify(next), (temporary) => rename(temporary, this.path(claim.claimKey)));
+    await replaceAtomically(this.directory, this.path(claim.claimKey), JSON.stringify(next), { ...RESEARCH, syncDirectory: true });
     return next;
   }
 
@@ -158,10 +141,7 @@ export class ClaimStore {
    */
   async takeAttempt(claimKey: string, number: number): Promise<boolean> {
     const marker = { claimKey, attemptNumber: number, at: this.now().toISOString() };
-    return staged(this.directory, JSON.stringify(marker), async (temporary) => {
-      try { await link(temporary, this.attemptMarker(claimKey, number)); return true; }
-      catch (error) { if (isCode(error, "EEXIST")) return false; throw error; }
-    });
+    return writeOnce(this.directory, this.attemptMarker(claimKey, number), JSON.stringify(marker), { ...RESEARCH, syncDirectory: "always" });
   }
 
   /**
@@ -195,7 +175,7 @@ export class BudgetStore {
 
   async save(remainingPreAwardBudget: string | null): Promise<ResearchBudget> {
     const budget: ResearchBudget = { remainingPreAwardBudget, updatedAt: this.now().toISOString() };
-    await staged(this.root, JSON.stringify(budget), (temporary) => rename(temporary, this.path));
+    await replaceAtomically(this.root, this.path, JSON.stringify(budget), { ...RESEARCH, syncDirectory: true });
     return budget;
   }
 }
@@ -223,10 +203,7 @@ export class ResultStore {
   async register(claimKey: string, attemptId: string, result: ResearchResult): Promise<Registered> {
     const record: Registered = { registeredAt: this.now().toISOString(), result };
     const target = this.path("registered", claimKey, attemptId);
-    const won = await staged(join(this.root, "registered", claimKey), JSON.stringify(record), async (temporary) => {
-      try { await link(temporary, target); return true; }
-      catch (error) { if (isCode(error, "EEXIST")) return false; throw error; }
-    });
+    const won = await writeOnce(join(this.root, "registered", claimKey), target, JSON.stringify(record), { ...RESEARCH, syncDirectory: "always" });
     if (won) return record;
     const stored = await this.registered(claimKey, attemptId);
     if (!stored) throw new Error("registration_vanished");
@@ -244,7 +221,7 @@ export class ResultStore {
     const current = await this.rejection(claimKey, attemptId, refusal.file);
     if (current && current.code === refusal.code && current.detail === refusal.detail && current.file === refusal.file) return current;
     const record: Rejection = { ...refusal, at: this.now().toISOString() };
-    await staged(join(this.root, "rejections", claimKey), JSON.stringify(record), (temporary) => rename(temporary, this.rejectionPath(claimKey, attemptId, refusal.file)));
+    await replaceAtomically(join(this.root, "rejections", claimKey), this.rejectionPath(claimKey, attemptId, refusal.file), JSON.stringify(record), { ...RESEARCH, syncDirectory: true });
     return record;
   }
 }

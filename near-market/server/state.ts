@@ -1,7 +1,8 @@
-import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { replaceAtomically } from "./durable";
 
 const reworkSchema = z.object({
   round: z.number().int().positive(),
@@ -121,13 +122,6 @@ export class StateStore {
 
   async write(state: State): Promise<void> {
     schema.parse(state);
-    const temporary = join(this.root, `.state-${randomUUID()}.tmp`);
-    try {
-      const file = await open(temporary, "wx", 0o600);
-      try { await file.writeFile(JSON.stringify(state)); await file.sync(); } finally { await file.close(); }
-      await rename(temporary, join(this.root, "state.json"));
-      const directory = await open(this.root, "r");
-      try { await directory.sync(); } finally { await directory.close(); }
-    } finally { await rm(temporary, { force: true }); }
+    await replaceAtomically(this.root, join(this.root, "state.json"), JSON.stringify(state), { staged: { prefix: ".state-", suffix: ".tmp" }, syncDirectory: true });
   }
 }

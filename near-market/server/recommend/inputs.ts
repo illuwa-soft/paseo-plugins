@@ -1,7 +1,7 @@
-import { link, mkdir, open, readdir, readFile, rm } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
 import { operatorInputs, type JobInputsEdit, type MyselfEdit, type OperatorInputsDocument, type SemanticJudgment } from "../../shared/economics";
+import { writeOnce } from "../durable";
 import { canonical, sha256 } from "./canonical";
 
 export interface InputsEdit {
@@ -68,19 +68,10 @@ export class InputStore {
       myself = { commitments: edit.myself.commitments, complete: edit.myself.complete, confirmedAt, updatedAt: savedAt };
     }
     const document = operatorInputs.parse({ revision: revision + 1, savedAt, jobs, myself });
-    await mkdir(this.directory, { recursive: true, mode: 0o700 });
-    const temporary = join(this.directory, `.rev-${randomUUID()}.tmp`);
-    try {
-      const file = await open(temporary, "wx", 0o600);
-      try { await file.writeFile(JSON.stringify(document)); await file.sync(); } finally { await file.close(); }
-      try { await link(temporary, join(this.directory, fileName(document.revision))); }
-      catch (error) {
-        if (error instanceof Error && "code" in error && error.code === "EEXIST") return { status: "conflict", revision: document.revision };
-        throw error;
-      }
-      const handle = await open(this.directory, "r");
-      try { await handle.sync(); } finally { await handle.close(); }
-    } finally { await rm(temporary, { force: true }); }
+    const placed = await writeOnce(this.directory, join(this.directory, fileName(document.revision)), JSON.stringify(document), {
+      staged: { prefix: ".rev-", suffix: ".tmp" }, createDirectory: true, syncDirectory: "placed",
+    });
+    if (!placed) return { status: "conflict", revision: document.revision };
     return { status: "saved", revision: document.revision, savedAt };
   }
 }

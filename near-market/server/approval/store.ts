@@ -1,7 +1,7 @@
-import { link, mkdir, open, readdir, readFile, rm } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
 import { approvalPreview, APPROVAL_POLICY, type ApprovalPreview } from "../../shared/approval";
+import { writeOnce } from "../durable";
 import { workerRoot } from "../poller";
 import { sha256 } from "../recommend/canonical";
 import { StateStore } from "../state";
@@ -147,16 +147,6 @@ export class CandidateStore {
 
   /** Links a staged copy to the revision's name; false when another writer took that number first. */
   private async place(directory: string, record: CandidateRecord): Promise<boolean> {
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    const temporary = join(directory, `.tmp-${randomUUID()}`);
-    try {
-      const file = await open(temporary, "wx", 0o600);
-      try { await file.writeFile(JSON.stringify(record)); await file.sync(); } finally { await file.close(); }
-      try { await link(temporary, join(directory, `${record.revision}.json`)); }
-      catch (error) { if (isCode(error, "EEXIST")) return false; throw error; }
-      const handle = await open(directory, "r");
-      try { await handle.sync(); } finally { await handle.close(); }
-      return true;
-    } finally { await rm(temporary, { force: true }); }
+    return writeOnce(directory, join(directory, `${record.revision}.json`), JSON.stringify(record), { staged: { prefix: ".tmp-" }, createDirectory: true, syncDirectory: "placed" });
   }
 }
