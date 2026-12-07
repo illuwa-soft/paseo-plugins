@@ -9,6 +9,9 @@ import { readRecommendations } from "./shared/recommendation";
 import { defaultDeps as recommendationDeps, startRecommendations } from "./server/recommend/service";
 import { economicsSettings, saveInputs } from "./shared/economics";
 import { workloadOf } from "./server/recommend/workload";
+import { readResearchBudget, saveResearchBudget, startResearch } from "./shared/research";
+import { researchService } from "./server/research/service";
+import { recommendationRoot } from "./server/recommend/store";
 
 export default function contribute(server: PluginServerContext) {
   const runtime = manageProfiles(server);
@@ -53,16 +56,26 @@ export default function contribute(server: PluginServerContext) {
     const selected = (await runtime.read(paseo)).find(({ config }) => config.handle === handle);
     return { workspaceId: selected ? await selected.worker.browserWorkspace() : null };
   });
-  const recommendations = startRecommendations(runtime.settings, {
-    ...recommendationDeps, economics: server.registerSettings(economicsSettings),
-    // The poller's last read of this key's bids and assignments; the recommendation side makes no market call for it.
-    async workload(handle) {
-      const entry = (await runtime.read()).find(({ config }) => config.handle === handle);
-      return workloadOf(entry ? entry.worker.dashboard(entry.config) : null);
-    },
-  });
+  const economics = server.registerSettings(economicsSettings);
+  // The poller's last read of this key's bids and assignments; neither the recommendation nor the research side makes a market call for it.
+  async function workload(handle: string) {
+    const entry = (await runtime.read()).find(({ config }) => config.handle === handle);
+    return workloadOf(entry ? entry.worker.dashboard(entry.config) : null);
+  }
+  const recommendations = startRecommendations(runtime.settings, { ...recommendationDeps, economics, workload });
   server.handle(readRecommendations, (input) => recommendations.read(input));
   server.handle(saveInputs, (input) => recommendations.saveInputs(input));
+  const research = researchService({
+    async recommendations(handle) { return (await recommendations.read({ handle })).profiles.find((entry) => entry.handle === handle) ?? null; },
+    runRoot: recommendationRoot, economics, workload,
+    async workspace(handle) {
+      const entry = (await runtime.read()).find(({ config }) => config.handle === handle);
+      return entry ? entry.worker.dashboard(entry.config).workspaceId : null;
+    },
+  });
+  server.handle(startResearch, (input, { paseo }) => research.start(input, paseo));
+  server.handle(readResearchBudget, ({ handle }) => research.readBudget(handle));
+  server.handle(saveResearchBudget, ({ handle, remainingPreAwardBudget }) => research.saveBudget(handle, remainingPreAwardBudget));
   return async () => {
     recommendations.stop();
     await runtime.stop();

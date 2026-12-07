@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { saveInputs } from "../shared/economics";
 import { readRecommendations, type Candidate, type Recommendations as Data } from "../shared/recommendation";
+import { readResearchBudget, saveResearchBudget, startResearch } from "../shared/research";
 import { Recommendations } from "./recommendations";
 
 const mocks = vi.hoisted(() => ({ data: undefined as Data | undefined, states: [] as unknown[], contracts: [] as unknown[], read: vi.fn() }));
@@ -61,8 +62,10 @@ it("shows run metadata, partial state and gate reasons, with no bid action anywh
   const pressables = tree.filter((element) => element.type === "Pressable").map((element) => text(element.props.children));
   expect(pressables.length).toBeGreaterThan(0);
   expect(pressables.filter((label) => /입찰|제출|bid/i.test(label))).toEqual([]);
-  // The list reaches the daemon through the read-only recommendations RPC and the inputs save only; neither calls the market.
-  expect(new Set(mocks.contracts)).toEqual(new Set([readRecommendations, saveInputs]));
+  // The list reaches the daemon through the read-only recommendations RPC, the inputs save and the research hand-off; none calls the market.
+  expect(new Set(mocks.contracts)).toEqual(new Set([readRecommendations, saveInputs, startResearch, readResearchBudget, saveResearchBudget]));
+  // A hold row offers research; the excluded row does not.
+  expect(pressables.filter((label) => label === "조사 맡기기")).toHaveLength(1);
   // No action of the inputs editor bids either.
   const actions = tree.filter((element) => element.type === "SettingsAction").map((element) => String((element.props as { actionLabel?: string }).actionLabel));
   expect(actions).toContain("입력 저장");

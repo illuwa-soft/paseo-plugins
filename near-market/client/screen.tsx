@@ -243,6 +243,7 @@ export function MarketScreen({ theme, layout, navigation, host }: PluginSurfaceP
           {list.kind === "bids" && <Metadata colors={colors}>{BID_TEXT.guidance}</Metadata>}
         </View>)}
     </View>}
-    {selected && <Recommendations key={`recommendations:${selected.handle}`} handle={selected.handle} hostId={host.id} colors={colors} />}
+    {selected && <Recommendations key={`recommendations:${selected.handle}`} handle={selected.handle} hostId={host.id} colors={colors}
+      openAgent={navigation ? (agentId) => navigation.openAgent({ agentId, serverId: host.id }) : undefined} />}
   </ScrollView>;
 }

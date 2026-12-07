@@ -5,6 +5,8 @@ import { useQuery } from "@tanstack/react-query";
 import type { OperatorInputsDocument } from "../shared/economics";
 import { readRecommendations, type Candidate } from "../shared/recommendation";
 import { JobInputsEditor, MyselfEditor } from "./inputs-editor";
+import { ResearchAction, ResearchBudgetEditor } from "./research";
+import { canResearch } from "./research-view";
 import {
   budgetText, competitionLabel, EMPTY_RUN_NOTE, errorLabel, evidenceLine, gateLabel, headline, moneyLines, outcomeLabel, OVERLAP_NOTE, rankText,
   RECOMMENDATION_NOTE, runLines, sections, sourceLabel,
@@ -16,7 +18,7 @@ function Muted({ colors, children }: { colors: Colors; children: string }) {
   return <Text style={{ fontSize: 12, lineHeight: 18, color: colors.foregroundMuted }}>{children}</Text>;
 }
 
-interface InputsContext { handle: string; inputs: OperatorInputsDocument | null; onSaved: () => void }
+interface InputsContext { handle: string; inputs: OperatorInputsDocument | null; onSaved: () => void; openAgent?: ((agentId: string) => void) | undefined }
 
 function CandidateRow({ row, colors, expanded, onToggle, editing }: { row: Candidate; colors: Colors; expanded: boolean; onToggle: () => void; editing: InputsContext }) {
   const outcome = outcomeLabel(row.outcome);
@@ -48,6 +50,7 @@ function CandidateRow({ row, colors, expanded, onToggle, editing }: { row: Candi
       {row.overlappingRangeWarning && <Text style={{ fontSize: 12, lineHeight: 18, color: colors.statusWarning }}>{OVERLAP_NOTE}</Text>}
       {row.tieNote && <Muted colors={colors}>{`순위 근거: ${row.tieNote}`}</Muted>}
       {row.capacityScenario && <Muted colors={colors}>{row.capacityScenario}</Muted>}
+      {canResearch(row.outcome) && <ResearchAction handle={editing.handle} jobId={row.jobId} colors={colors} openAgent={editing.openAgent} />}
       <JobInputsEditor key={`${row.jobId}:${revision}`} handle={editing.handle} jobId={row.jobId} revision={revision}
         stored={editing.inputs?.jobs[row.jobId]} colors={colors} onSaved={editing.onSaved} />
     </View>}
@@ -55,7 +58,7 @@ function CandidateRow({ row, colors, expanded, onToggle, editing }: { row: Candi
 }
 
 /** The read-only recommendation list for one profile. It has no bid action: a recommendation is not a bid approval. */
-export function Recommendations({ handle, hostId, colors }: { handle: string; hostId: string; colors: Colors }) {
+export function Recommendations({ handle, hostId, colors, openAgent }: { handle: string; hostId: string; colors: Colors; openAgent?: ((agentId: string) => void) | undefined }) {
   const read = useRpc(readRecommendations);
   const { data, isError, refetch } = useQuery({ queryKey: ["near-market", "recommendations", hostId, handle], queryFn: () => read({ handle }),
     refetchInterval: 15_000, networkMode: "always", retry: false });
@@ -65,7 +68,7 @@ export function Recommendations({ handle, hostId, colors }: { handle: string; ho
   const [myselfOpen, setMyselfOpen] = useState(false);
   const profile = data?.profiles.find((entry) => entry.handle === handle);
   const refreshing = profile?.refreshing ?? false;
-  const editing: InputsContext = { handle, inputs: profile?.inputs ?? null, onSaved: () => { void refetch(); } };
+  const editing: InputsContext = { handle, inputs: profile?.inputs ?? null, onSaved: () => { void refetch(); }, openAgent };
 
   async function collect() {
     setMessage(null);
@@ -98,6 +101,7 @@ export function Recommendations({ handle, hostId, colors }: { handle: string; ho
       </Pressable>
       {myselfOpen && <MyselfEditor key={profile.inputs?.revision ?? 0} handle={handle} revision={profile.inputs?.revision ?? 0}
         stored={profile.inputs?.myself} colors={colors} onSaved={editing.onSaved} />}
+      <ResearchBudgetEditor handle={handle} hostId={hostId} colors={colors} />
     </View>}
     {profile?.evaluation && sections(profile.evaluation).map((section) => {
       const open = opened.includes(section.key);
