@@ -1,9 +1,9 @@
-import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { RETENTION_POLICY } from "../../shared/audit";
 import { attemptStates } from "../../shared/submission";
+import { replaceAtomically } from "../durable";
 
 const hex64 = z.string().regex(/^[0-9a-f]{64}$/);
 const iso = z.string().refine((value) => !Number.isNaN(Date.parse(value)), "iso_time");
@@ -68,13 +68,9 @@ export class TombstoneStore {
   /** Writes a tombstone as a synced staged file renamed into place, then syncs the directory. */
   async write(jobKey: string, tombstone: Tombstone): Promise<void> {
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
-    const temporary = join(this.directory, `.tombstone-${randomUUID()}.tmp`);
-    try {
-      const file = await open(temporary, "wx", 0o600);
-      try { await file.writeFile(JSON.stringify(tombstoneSchema.parse(tombstone))); await file.sync(); } finally { await file.close(); }
-      await rename(temporary, this.path(jobKey));
-      const directory = await open(this.directory, "r");
-      try { await directory.sync(); } finally { await directory.close(); }
-    } finally { await rm(temporary, { force: true }); }
+    // Retention removes crash leftovers by the `.tombstone-` prefix, so the staged name keeps it.
+    await replaceAtomically(this.directory, this.path(jobKey), JSON.stringify(tombstoneSchema.parse(tombstone)), {
+      staged: { prefix: ".tombstone-", suffix: ".tmp" }, syncDirectory: true,
+    });
   }
 }

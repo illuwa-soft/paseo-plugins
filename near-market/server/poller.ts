@@ -1,5 +1,4 @@
-import { mkdir, open as openFile, readFile, rename, rm } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { mkdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
@@ -8,6 +7,7 @@ import { preferences, type BidScope, type Config, type ProfileStatus, type Statu
 import { assignmentAgents, ModelUnavailable, resolveModel, type Host } from "./agent";
 import { processAssignment, readDeliverable, type Agents } from "./assignment";
 import { createAnnouncer, createReworkAnnouncer } from "./attention";
+import { replaceAtomically } from "./durable";
 import { deliverEvent, HostUnavailable, oldestPending, PollerStopped, settlePending, type Delivery, type DeliveryResult, type Worker } from "./delivery";
 import { BidsFailure, MarketClient, readToken, VaultLocked, MarketError, type Assignment, type Bids, type Market } from "./market-client";
 import { createBinding, selfEvidence, type BindingRecord } from "./binding";
@@ -48,13 +48,7 @@ async function loadBids(root: string, account: string): Promise<SavedBids | null
 }
 
 async function saveBids(root: string, account: string, saved: SavedBids): Promise<void> {
-  await mkdir(root, { recursive: true, mode: 0o700 });
-  const temporary = join(root, `.bids-${randomUUID()}.tmp`);
-  try {
-    const file = await openFile(temporary, "wx", 0o600);
-    try { await file.writeFile(JSON.stringify({ version: 1, account, ...saved })); await file.sync(); } finally { await file.close(); }
-    await rename(temporary, join(root, BIDS_FILE));
-  } finally { await rm(temporary, { force: true }); }
+  await replaceAtomically(root, join(root, BIDS_FILE), JSON.stringify({ version: 1, account, ...saved }), { staged: { prefix: ".bids-", suffix: ".tmp" }, createDirectory: true, syncDirectory: false });
 }
 
 /** The bid tab's result for a failed read: 401/403 is a key or permission problem, anything else is transient. */

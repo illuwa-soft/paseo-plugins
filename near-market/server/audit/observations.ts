@@ -1,12 +1,12 @@
-import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { ApprovalApproveResult } from "../../shared/approval";
 import { recordedKinds, type RecordedKind } from "../../shared/audit";
 import type { ResearchResumeResult } from "../../shared/research-status";
 import type { ResearchStartResult } from "../../shared/research";
 import type { SubmitResult } from "../../shared/submission";
+import { replaceAtomically } from "../durable";
 import { workerRoot } from "../poller";
 import { sha256 } from "../recommend/canonical";
 
@@ -81,13 +81,6 @@ export class ObservationStore {
 
   private async write(value: Observations): Promise<void> {
     await mkdir(this.root, { recursive: true, mode: 0o700 });
-    const temporary = join(this.root, `.observations-${randomUUID()}.tmp`);
-    try {
-      const file = await open(temporary, "wx", 0o600);
-      try { await file.writeFile(JSON.stringify(schema.parse(value))); await file.sync(); } finally { await file.close(); }
-      await rename(temporary, this.path);
-      const directory = await open(this.root, "r");
-      try { await directory.sync(); } finally { await directory.close(); }
-    } finally { await rm(temporary, { force: true }); }
+    await replaceAtomically(this.root, this.path, JSON.stringify(schema.parse(value)), { staged: { prefix: ".observations-", suffix: ".tmp" }, syncDirectory: true });
   }
 }

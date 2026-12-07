@@ -1,9 +1,9 @@
-import { link, mkdir, open, readdir, readFile, rm } from "node:fs/promises";
+import { readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { economicsSnapshot, type EconomicsSnapshot } from "../../shared/economics";
 import { partialReasons, RECOMMENDATION_POLICY } from "../../shared/recommendation";
+import { writeOnce } from "../durable";
 import { workerRoot } from "../poller";
 import { sha256 } from "./canonical";
 import { RUN_SCHEMA, type BoardRun } from "./collect";
@@ -59,16 +59,10 @@ export class RunStore {
   /** Writes a run once. An existing file is never replaced: link fails with EEXIST instead. */
   async save(run: StoredRun): Promise<string> {
     runSchema.parse(run);
-    await mkdir(this.runs, { recursive: true, mode: 0o700 });
     const name = `${run.startedAt.replace(/[:.]/g, "-")}-${run.runId}.json`;
-    const temporary = join(this.runs, `.run-${randomUUID()}.tmp`);
-    try {
-      const file = await open(temporary, "wx", 0o600);
-      try { await file.writeFile(JSON.stringify(run)); await file.sync(); } finally { await file.close(); }
-      await link(temporary, join(this.runs, name));
-      const directory = await open(this.runs, "r");
-      try { await directory.sync(); } finally { await directory.close(); }
-    } finally { await rm(temporary, { force: true }); }
+    await writeOnce(this.runs, join(this.runs, name), JSON.stringify(run), {
+      staged: { prefix: ".run-", suffix: ".tmp" }, createDirectory: true, syncDirectory: "placed", onExisting: "throw",
+    });
     await this.prune();
     return name;
   }

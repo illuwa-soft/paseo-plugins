@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, open as openFile, readFile, rename, rm } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { BINDING_REASONS, type BindingReason, type JobStatus } from "../shared/contracts";
+import { replaceAtomically } from "./durable";
 import type { Assignment, Bids, Market, PublicProfile } from "./market-client";
 
 /**
@@ -102,13 +103,7 @@ export async function loadBinding(root: string, account: string): Promise<Bindin
 
 async function saveBinding(root: string, record: BindingRecord): Promise<void> {
   recordSchema.parse(record);
-  await mkdir(root, { recursive: true, mode: 0o700 });
-  const temporary = join(root, `.binding-${randomUUID()}.tmp`);
-  try {
-    const file = await openFile(temporary, "wx", 0o600);
-    try { await file.writeFile(JSON.stringify(record)); await file.sync(); } finally { await file.close(); }
-    await rename(temporary, join(root, BINDING_FILE));
-  } finally { await rm(temporary, { force: true }); }
+  await replaceAtomically(root, join(root, BINDING_FILE), JSON.stringify(record), { staged: { prefix: ".binding-", suffix: ".tmp" }, createDirectory: true, syncDirectory: false });
 }
 
 /**
