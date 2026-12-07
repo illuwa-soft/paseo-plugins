@@ -6,7 +6,7 @@ import { RECOMMENDATION_POLICY } from "../../shared/recommendation";
 import { unresolvedStates, type AttemptState } from "../../shared/submission";
 import { ApprovalLedger, LedgerCorrupt, type ConsumeEvent, type LedgerEvent } from "../approval/ledger";
 import { ledgerRoot } from "../approval/service";
-import { approvalRoot, CandidateStore } from "../approval/store";
+import { approvalRoot, CandidateStore, withJobLock } from "../approval/store";
 import { TombstoneStore, tombstoneTimes, type Tombstone } from "../approval/tombstone";
 import { sha256 } from "../recommend/canonical";
 import { recommendationRoot, RunStore } from "../recommend/store";
@@ -112,11 +112,12 @@ interface ApprovalPass { unapprovedRemoved: number; tombstoned: number; tombston
 
 /**
  * The approval part of a profile's cleanup. Each job and each tombstone is decided and acted on under
- * its own hold of the ledger lock, re-reading the ledger each time, and appends nothing: no approval
- * or attempt of that job can be recorded while it decides, and the lock is released between items so
- * another writer (an outcome after a POST, #87) never waits for a whole profile. The ledger is only
- * read: no event is ever removed or changed, so a consumed approval stays consumed and a locked job
- * stays locked.
+ * its own hold of the job's candidate lock and, inside it, the ledger lock, re-reading the revisions
+ * and the ledger each time, and appends nothing: no revision of that job can be saved and no approval
+ * or attempt of it recorded while it decides (PR #80, F2), and both locks are released between items
+ * so another writer (an outcome after a POST, #87) never waits for a whole profile. The order is the
+ * one withJobLock documents. The ledger is only read: no event is ever removed or changed, so a
+ * consumed approval stays consumed and a locked job stays locked.
  */
 async function retainApprovals(root: string, now: number, hooks: RetentionHooks): Promise<ApprovalPass> {
   const pass: ApprovalPass = { unapprovedRemoved: 0, tombstoned: 0, tombstonesRemoved: 0, lockedKept: 0, protectedClaims: new Set(), skipped: new Set(), complete: true };
@@ -129,17 +130,20 @@ async function retainApprovals(root: string, now: number, hooks: RetentionHooks)
   const ledger = new ApprovalLedger(ledgerRoot(root));
   /** One step under the ledger lock; it appends nothing. */
   const step = (action: (events: LedgerEvent[]) => Promise<void>) => ledger.transact(async (events) => { await action(events); return { event: null, value: undefined }; });
+  /** One step of one job: its candidate lock, then the ledger lock, so a save cannot land in between. */
+  const jobStep = (jobKey: string, action: (events: LedgerEvent[]) => Promise<void>) => withJobLock(root, jobKey, () => step(action));
   try {
     for (const name of jobKeys) {
       // A trash directory is what an interrupted pass had already moved aside.
       if (TRASH.test(name)) { await step(() => rm(join(candidatesDirectory, name), { recursive: true, force: true })); continue; }
       if (!HEX64.test(name)) continue;
-      await step((events) => retainJob(name, eventsByJob(events).get(name) ?? { approvals: [], consumes: [], outcomes: [] }));
+      await jobStep(name, (events) => retainJob(name, eventsByJob(events).get(name) ?? { approvals: [], consumes: [], outcomes: [] }));
     }
     for (const name of tombstoneNames) {
       if (name.startsWith(".tombstone-")) { await step(() => rm(join(tombstones.directory, name), { force: true })); continue; }
       if (!name.endsWith(".json")) continue;
-      await step(async () => {
+      // A save reads the tombstone for its next number, so the tombstone goes under the job's lock too.
+      await jobStep(name.slice(0, -5), async () => {
         let tombstone: Tombstone | null;
         try { tombstone = await tombstones.read(name.slice(0, -5)); }
         catch { pass.skipped.add("tombstone_unreadable"); return; }
@@ -220,7 +224,7 @@ async function retainApprovals(root: string, now: number, hooks: RetentionHooks)
     };
     await tombstones.write(jobKey, tombstone);
     await hooks.afterTombstone?.(jobKey);
-    // A revision prepared while the tombstone was written is kept, with everything else of the job.
+    // Defensive: the job lock keeps a save out, but a revision found here is kept with the rest of the job.
     const stored = (await entries(directory)).filter((name) => REVISION.test(name)).length;
     if (stored !== facts.length) { keep(); return; }
     await removeDirectory(candidatesDirectory, jobKey, () => hooks.afterTrash?.(jobKey) ?? Promise.resolve());

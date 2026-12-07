@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { approvalPreview, APPROVAL_POLICY, type ApprovalPreview } from "../../shared/approval";
 import { workerRoot } from "../poller";
 import { sha256 } from "../recommend/canonical";
+import { StateStore } from "../state";
 import type { Candidate } from "./candidate";
 import { canonicalV1, payloadHashOf, sha256Text, wireBodyOf } from "./payload";
 import { TombstoneStore } from "./tombstone";
@@ -39,6 +40,31 @@ export interface CandidateRecord {
 const isCode = (error: unknown, code: string) => error instanceof Error && "code" in error && error.code === code;
 const REVISION = /^(\d+)\.json$/;
 
+/** How long a job's candidate lock is waited for: 50 tries, 20 ms apart, like the ledger lock. */
+const JOB_LOCK_RETRIES = 50;
+const JOB_LOCK_RETRY_MS = 20;
+
+/**
+ * Runs `action` under the exclusive lock of one job's candidates (PR #80, F2/F1), keyed by the job's
+ * candidate key (`sha256(jobId)`). Saving a revision, the retention cleanup of the job or of its
+ * tombstone, and a submission's final consume all hold it, so none of them acts on a view of the
+ * job's revisions another of them is changing.
+ *
+ * Lock order: submit lock (job and agent) -> job candidate lock -> ledger lock. A holder of this lock
+ * may take the ledger lock; nothing that holds the ledger lock takes this one. The lock is not
+ * re-entrant: code under it never calls `save`. A lock still busy after the wait throws EEXIST.
+ */
+export async function withJobLock<T>(root: string, jobKey: string, action: () => Promise<T>): Promise<T> {
+  const lock = new StateStore(join(root, "candidate-locks", jobKey));
+  for (let attempt = 0; ; attempt += 1) {
+    try { return await lock.locked(action); }
+    catch (error) {
+      if (!isCode(error, "EEXIST") || attempt >= JOB_LOCK_RETRIES) throw error;
+      await new Promise((resolve) => setTimeout(resolve, JOB_LOCK_RETRY_MS));
+    }
+  }
+}
+
 /**
  * Immutable approval candidate revisions, one directory per job. A revision is a staged file linked
  * to its number, so a concurrent writer that loses the number gets EEXIST and tries the next one;
@@ -47,6 +73,9 @@ const REVISION = /^(\d+)\.json$/;
 export class CandidateStore {
   constructor(readonly root: string, private readonly now: () => Date = () => new Date()) {}
   private directory(jobId: string) { return join(this.root, "candidates", sha256(jobId)); }
+
+  /** Runs `action` under the job's candidate lock; see withJobLock for what it orders against. */
+  locked<T>(jobId: string, action: () => Promise<T>): Promise<T> { return withJobLock(this.root, sha256(jobId), action); }
 
   /**
    * The highest revision number a job ever had: the numbers on disk, and the last number a tombstone
@@ -90,6 +119,11 @@ export class CandidateStore {
    * removed or written past, so a damaged file is kept for inspection.
    */
   async save(approvalId: string, jobId: string, candidate: Candidate): Promise<{ ok: true; record: CandidateRecord; created: boolean } | { ok: false; revision: number }> {
+    // Under the job's lock, so the cleanup never removes the job between this read and the write.
+    return this.locked(jobId, () => this.saveLocked(approvalId, jobId, candidate));
+  }
+
+  private async saveLocked(approvalId: string, jobId: string, candidate: Candidate): Promise<{ ok: true; record: CandidateRecord; created: boolean } | { ok: false; revision: number }> {
     const directory = this.directory(jobId);
     for (;;) {
       const last = (await this.revisions(jobId)).at(-1);
