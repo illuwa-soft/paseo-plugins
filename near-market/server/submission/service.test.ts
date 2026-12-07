@@ -537,6 +537,19 @@ describe("market.bid.submit", () => {
         expect((await ledgerKinds()).map((event) => event.kind)).toEqual(["approval"]);
       });
 
+      it("refuses a new bid or an incomplete workload read during the switch read under the locks", async () => {
+        const context = await setup();
+        const input = await approved(context);
+        const before = context.live.workload;
+        context.live.onGate = (count) => { if (count === 2) context.live.workload = { ...before, items: [...before.items, { kind: "bid", ref: "bid-x", jobId: "job-x" }] }; };
+        expect(await context.service.submit(input)).toMatchObject({ status: "refused", reasons: [{ code: "capacity_changed" }] });
+        context.live.workload = before;
+        context.live.onGate = (count) => { if (count === 4) context.live.workload = { complete: false, reason: "bids_partial", items: before.items }; };
+        expect(await context.service.submit(input)).toMatchObject({ status: "refused", reasons: [{ code: "capacity_unconfirmed" }] });
+        expect(context.market.posts()).toHaveLength(0);
+        expect((await ledgerKinds()).map((event) => event.kind)).toEqual(["approval"]);
+      });
+
       it("still submits once when the reads under the locks leave the inputs and settings as they were", async () => {
         const context = await setup();
         const input = await approved(context);

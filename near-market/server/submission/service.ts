@@ -381,7 +381,7 @@ export function submissionService(deps: SubmissionDeps) {
         let current: CandidateRecord | null;
         try { current = await store.latest(event.jobId); }
         catch { return no(refuse("candidate_store_corrupt", "확인하는 동안 승인 후보를 검증하지 못했습니다. 파일은 그대로 두었고 보내지 않았습니다")); }
-        // The operator inputs and the rate settings, read as the last await (PR #80, S1-race). Neither
+        // The operator inputs and the rate settings, then the workload, read as the last awaits (PR #80, S1-race). Neither
         // shares a lock with the consume: an inputs save is a file linked into place by the
         // recommendation service, and the rate settings are a host settings document the host writes
         // itself (its change subscription is notified after the write, with no ordering against a
@@ -391,8 +391,12 @@ export function submissionService(deps: SubmissionDeps) {
         // one that completes after it is ordered after the consume, like a change made after the POST.
         let final: CurrentInputs;
         try { final = await deps.inputs(input.handle); } catch { final = { inputs: null, settings: null }; }
+        // The poller's workload, read again for the same reason: a bid or assignment it picked up while
+        // the locks were awaited counts, and an unreadable or incomplete read refuses.
+        let finalWorkload: Workload | null;
+        try { finalWorkload = await profile.workload(); } catch { finalWorkload = null; }
         // No await from here to the returned event: the clock is read once more after the last await
-        // (the switch, latest-revision and inputs reads may have taken a while), and that one time
+        // (the switch, latest-revision, inputs and workload reads may have taken a while), and that one time
         // decides the approval expiry, the job deadlines, the capacity, `evaluate` and the consume's
         // `at`. The binding and the held key are the poller's current in-memory values at the moment
         // the consume is decided.
@@ -401,8 +405,11 @@ export function submissionService(deps: SubmissionDeps) {
         if (lapsed) return no(lapsed);
         const finalStale = inputsStaleReasons(checked.research.bundle, final);
         if (finalStale.length > 0) return no(refused(...finalStale));
-        const finalTerms = currentTermsReasons(checked.job, event.jobId, final, lateWorkload, t);
-        if (finalTerms.capacity.length + finalTerms.net.length > 0) return no(refused(...finalTerms.capacity, ...finalTerms.net));
+        // Same rule as step 5b: the approved capacity first, the recomputed one only when it holds.
+        const finalCapacity = capacityReasons(checked.research, finalWorkload, event.jobId);
+        const finalTerms = currentTermsReasons(checked.job, event.jobId, final, finalWorkload, t);
+        const finalReasons = [...(finalCapacity.length > 0 ? finalCapacity : finalTerms.capacity), ...finalTerms.net];
+        if (finalReasons.length > 0) return no(refused(...finalReasons));
         if (!profile.sameCredential(market)) return no(refuse("credential_changed", "확인하는 동안 명의를 확인한 키가 바뀌어 보내지 않습니다. 명의 재확인 뒤 다시 승인하세요"));
         const fresh = evaluate(event, { latest: current && { revision: current.revision, payloadHash: current.payloadHash }, binding: profile.binding(), now: t });
         if (fresh.state === "stale") return no(refuse("approval_stale", `확인하는 동안 승인이 무효가 되었습니다: ${fresh.staleReasons.map((reason) => staleText[reason] ?? reason).join(", ")}. 다시 준비해 승인하세요`));
