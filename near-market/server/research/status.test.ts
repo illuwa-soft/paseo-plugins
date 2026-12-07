@@ -17,6 +17,7 @@ import type { ExecutorFactory } from "./executor";
 import { resultHashOf } from "./result";
 import { researchService } from "./service";
 import { CRITERIA_SNAPSHOT_FILE, CRITERIA_SNAPSHOT_SCHEMA } from "./snapshot";
+import { attemptLimits } from "./state";
 import { attemptIdOf, ClaimStore, researchRoot } from "./store";
 
 let home: string;
@@ -48,7 +49,7 @@ function snapshot() {
   };
 }
 
-interface Context { claimKey: string; attemptId: string; returnPath: string; bundleHash: string }
+interface Context { claimKey: string; attemptId: string; returnPath: string; bundleHash: string; limits?: unknown }
 
 /** A fake host whose agent creation is recorded and never reaches a daemon. */
 function fakeHost() {
@@ -59,18 +60,20 @@ function fakeHost() {
 /** A fake executor: reports the given safeguards, creates an agent through the host, and records each start's context. */
 function fakeExecutor(options: { enforced?: readonly Safeguard[]; fail?: () => boolean } = {}) {
   const contexts: Context[] = [];
+  const bundles: StoredBundle[] = [];
   let enforced: readonly Safeguard[] = options.enforced ?? SAFEGUARDS;
   const factory: ExecutorFactory = (host) => ({
     async capabilities() { return Object.fromEntries(enforced.map((id) => [id, true])); },
     async start(bundle, context) {
       // The service hands over the stored bundle, which carries its hash.
       contexts.push({ ...context, bundleHash: (bundle as StoredBundle).bundleHash });
+      bundles.push(structuredClone(bundle as StoredBundle));
       if (options.fail?.()) throw new Error("boom");
       const agent = await host.agents.create({ idempotencyKey: `near-market:research:${context.attemptId}`, config: { provider: "fake", modeId: "fake" }, cwd: "/isolated", title: "research", prompt: "bundle" } as never);
       return { agentId: agent.id };
     },
   });
-  return { factory, contexts, enforce(ids: readonly Safeguard[]) { enforced = ids; } };
+  return { factory, contexts, bundles, enforce(ids: readonly Safeguard[]) { enforced = ids; } };
 }
 
 async function setup(executor: ExecutorFactory) {
@@ -353,6 +356,32 @@ describe("resume", () => {
     } finally { recommendations.stop(); }
   });
 
+  it("hands a resumed attempt only the cost and minutes left, with the deadline and earlier usage, and leaves the bundle as it was", async () => {
+    const executor = fakeExecutor();
+    const { service, recommendations, clock } = await setup(executor.factory);
+    const host = fakeHost().host;
+    try {
+      await service.start({ handle, jobId }, host);
+      const claimKey = executor.contexts[0]!.claimKey;
+      expect(executor.contexts[0]!.limits).toEqual({
+        remainingUSDC: "3", remainingMinutes: 120, deadlineAt: new Date(T0 + minutes(120)).toISOString(), used: { costUSDC: "0", minutes: 0 },
+      });
+      const claims = new ClaimStore(researchRoot(handle));
+      // The first attempt stopped after 20 minutes having spent 1 USDC of its 3 USDC cap.
+      await claims.update((await claims.read(claimKey))!, { state: "interrupted", cost: { capUSDC: "3", incurredUSDC: "0", reservedUSDC: "1", remainingUSDC: "2" } });
+      clock.at = T0 + minutes(20);
+      await service.saveBudget(handle, "1.5");
+      expect(await service.resume({ handle, claimKey }, host)).toMatchObject({ status: "resumed" });
+      expect(executor.contexts).toHaveLength(2);
+      // The executor enforces these, not the bundle's original 3 USDC and 120 minutes.
+      expect(executor.contexts[1]!.limits).toEqual({
+        remainingUSDC: "0.5", remainingMinutes: 100, deadlineAt: new Date(T0 + minutes(120)).toISOString(), used: { costUSDC: "1", minutes: 20 },
+      });
+      expect(executor.bundles[1]).toEqual(executor.bundles[0]);
+      expect(executor.bundles[1]!.limits).toMatchObject({ costCapUSDC: "3", wallClockMinutes: 120 });
+    } finally { recommendations.stop(); }
+  });
+
   it("does not resume once the budget is cleared, since there is no cap to spend from", async () => {
     let fail = true;
     const executor = fakeExecutor({ fail: () => fail });
@@ -428,5 +457,24 @@ describe("status read", () => {
       expect(await service.status({ handle: "nobody" })).toEqual({ status: "unknown-profile" });
       expect(market.calls.length).toBe(requestsAfterCollect);
     } finally { recommendations.stop(); }
+  });
+});
+
+describe("attempt limits", () => {
+  const past = (incurredUSDC: string, minutesUsed: number) => ({ attemptId: "a", number: 1, state: "interrupted" as const, reason: "start_unconfirmed" as const, agentId: null, startedAt: "2026-12-07T01:00:00.000Z", endedAt: "2026-12-07T01:20:00.000Z",
+    reservedUSDC: incurredUSDC, incurredUSDC, estimated: true, minutesUsed });
+  const caps = { costCapUSDC: "3", wallClockMinutes: 120 };
+  const cost = (reservedUSDC: string) => ({ capUSDC: "3", incurredUSDC: "0", reservedUSDC, remainingUSDC: "0" });
+
+  it("never hands out more than the bundle's cap less what earlier attempts counted", () => {
+    expect(attemptLimits({ attemptStartedAt: "2026-12-07T02:00:00.000Z", previous: [past("2.5", 30)], cost: cost("3") }, caps)).toEqual({
+      remainingUSDC: "0.5", remainingMinutes: 90, deadlineAt: "2026-12-07T03:30:00.000Z", used: { costUSDC: "2.5", minutes: 30 },
+    });
+  });
+
+  it("refuses a start with no cost or no minutes left", () => {
+    expect(attemptLimits({ attemptStartedAt: "2026-12-07T02:00:00.000Z", previous: [past("3", 20)], cost: cost("1") }, caps)).toBeNull();
+    expect(attemptLimits({ attemptStartedAt: "2026-12-07T02:00:00.000Z", previous: [], cost: cost("0") }, caps)).toBeNull();
+    expect(attemptLimits({ attemptStartedAt: "2026-12-07T03:00:00.000Z", previous: [past("1", 120)], cost: cost("1") }, caps)).toBeNull();
   });
 });

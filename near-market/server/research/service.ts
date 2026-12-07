@@ -15,7 +15,7 @@ import { containsSecret, CRITERIA_SNAPSHOT_FILE, readCriteriaSnapshot } from "./
 import { attemptIdOf, BudgetStore, BundleStore, ClaimStore, researchRelative, researchRoot, ResultStore, type Claim } from "./store";
 import { CHECKPOINT_FILE, RESULT_FILE, RESULT_POLICY, type ResearchResult, type ResearchResumeResult, type ResearchStatusEntry, type ResearchStatusOutput } from "../../shared/research-status";
 import { verifyCheckpoint, verifyResult } from "./result";
-import { minutesUsed, statusOf, supersede } from "./state";
+import { attemptLimits, minutesUsed, statusOf, supersede } from "./state";
 
 export { RESULT_FILE };
 
@@ -98,9 +98,12 @@ export function researchService(deps: ResearchDeps) {
   /** Runs the executor's start for the claim's current attempt; a failure is recorded and never retried. */
   async function launch(handle: string, claim: Claim, bundle: Parameters<ReturnType<ExecutorFactory>["start"]>[0], executor: ReturnType<ExecutorFactory>): Promise<Claim> {
     const claims = new ClaimStore(root(handle), now);
+    // The executor gets this attempt's limits beside the unchanged bundle; nothing left means no start at all.
+    const limits = attemptLimits(claim, bundle.limits);
+    if (!limits) return claims.update(claim, { state: "failed", error: "start_failed" });
     let agentId: string;
     try {
-      ({ agentId } = await executor.start(bundle, { claimKey: claim.claimKey, attemptId: claim.attemptId, returnPath: join(root(handle), "results", claim.claimKey, RESULT_FILE) }));
+      ({ agentId } = await executor.start(bundle, { claimKey: claim.claimKey, attemptId: claim.attemptId, returnPath: join(root(handle), "results", claim.claimKey, RESULT_FILE), limits }));
     } catch {
       // A failed start is not restarted automatically; the claim keeps the key until an explicit resume.
       return claims.update(claim, { state: "failed", error: "start_failed" });

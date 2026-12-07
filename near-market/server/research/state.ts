@@ -1,6 +1,7 @@
 import { addDecimal, compareDecimal, subtractDecimal, sumDecimal } from "../../shared/decimal";
 import { RESEARCH_POLICY } from "../../shared/research";
 import type { AttemptView, ResearchCheckpoint, ResearchState, ResearchStatusEntry, StateReason } from "../../shared/research-status";
+import type { AttemptLimits } from "./executor";
 import type { Claim, PastAttempt, Registered, Rejection } from "./store";
 
 /** What the server read for a claim's current attempt; everything the state follows from. */
@@ -36,6 +37,20 @@ export function attemptWindow(claim: Pick<Claim, "attemptStartedAt" | "previous"
   const left = Math.max(0, RESEARCH_POLICY.wallClockMinutes - used);
   const toCheckpoint = RESEARCH_POLICY.checkpointMinutes - used;
   return { checkpointDueAt: toCheckpoint > 0 ? later(claim.attemptStartedAt, toCheckpoint) : null, deadlineAt: later(claim.attemptStartedAt, left) };
+}
+
+/**
+ * The limits the executor enforces for the claim's current attempt: the claim's reservation and what the
+ * minutes have left, both bounded by the bundle's original caps less what earlier attempts counted. A start
+ * with nothing left in either is refused; a pure function of the claim and the bundle's limits.
+ */
+export function attemptLimits(claim: Pick<Claim, "attemptStartedAt" | "previous" | "cost">, caps: { costCapUSDC: string; wallClockMinutes: number }): AttemptLimits | null {
+  const used = { costUSDC: sumDecimal(claim.previous.map((attempt) => attempt.incurredUSDC)), minutes: minutesUsed(claim.previous) };
+  const capLeft = subtractDecimal(caps.costCapUSDC, used.costUSDC);
+  const remainingUSDC = compareDecimal(claim.cost.reservedUSDC, capLeft) <= 0 ? claim.cost.reservedUSDC : capLeft;
+  const remainingMinutes = Math.min(caps.wallClockMinutes, RESEARCH_POLICY.wallClockMinutes) - used.minutes;
+  if (compareDecimal(remainingUSDC, ZERO) <= 0 || remainingMinutes <= 0) return null;
+  return { remainingUSDC, remainingMinutes, deadlineAt: later(claim.attemptStartedAt, remainingMinutes), used };
 }
 
 /** The state of the current attempt, and why when it ended without a result. */
