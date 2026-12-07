@@ -3,7 +3,8 @@ import { RECOMMENDATION_POLICY, type Candidate, type GateId } from "../../shared
 import { job } from "../fixtures/fake-market";
 import { sha256 } from "./canonical";
 import type { BoardRun } from "./collect";
-import { evaluate, type SemanticJudgment } from "./engine";
+import type { CostLine, EconomicsSnapshot } from "../../shared/economics";
+import { evaluate, type EngineJobInputs, type OperatorInputs, type SemanticJudgment } from "./engine";
 
 function run(jobs: Record<string, unknown>[], finishedAt = "2026-12-07T00:00:00.000Z"): BoardRun {
   const body = JSON.stringify({ jobs });
@@ -100,5 +101,165 @@ describe("reproduction", () => {
     const judged = evaluate({ ...input, judgments: { [id]: confirmed(id) } });
     expect(judged.outputHash).not.toBe(first.outputHash);
     expect([first.policyVersion, first.gateTableVersion]).toEqual(["recommendation-v1", "recommendation-v1.gates.1"]);
+  });
+});
+
+describe("#65 hypothetical cases with operator inputs (#73)", () => {
+  // Common conditions: one-off, USDC, clear acceptance, eligibility, schedule and capacity confirmed,
+  // A=50 and C=15..25 (base 18), so N=22.50..32.50 (base 29.50).
+  const economics: EconomicsSnapshot = {
+    hourlyRate: "5", costTableVersion: "ops-2026-12-07", availableHours: "8", containerLimit: "10", sha256: "s".repeat(64),
+    rates: [{ id: "tok", kind: "token", label: "토큰", unit: "1M tokens", price: "1" }, { id: "box", kind: "container", label: "컨테이너", unit: "hour", price: "1" }],
+  };
+  const line = (id: string, kind: CostLine["kind"], phase: CostLine["phase"], low: string | null, base: string | null, high: string | null, rateId: string | null = null): CostLine =>
+    ({ id, kind, phase, rateId, label: id, low, base, high });
+  const commonCosts = (): CostLine[] => [
+    line("tokens", "token", "pre_award", "1", "1", "1", "tok"),
+    line("containers", "container", "post_award", "2", "2", "2", "box"),
+    line("proposal", "time", "pre_award", "1", "1", "1"),
+    line("delivery", "time", "post_award", "1.4", "2", "3.4"),
+  ];
+  const common = (patch: Partial<EngineJobInputs> = {}): EngineJobInputs =>
+    ({ amount: "50", amountSource: "proposed", costs: commonCosts(), competition: null, buyerHistory: null, ...patch });
+  const judged = (id: string, extra: SemanticJudgment[] = []): SemanticJudgment[] => [...confirmed(id),
+    { gateId: "lane", choice: "one_off", source: "manual", confidence: null, reason: "일회성 납품", evidenceHash: "e-lane", at: "2026-12-06T00:00:00Z" }, ...extra];
+  const ids = { normal: 101, eligibility: 102, currency: 103, cost: 104, competition: 105, capacity: 106, amount: 107, lowFollowup: 108 } as const;
+  const jobs = [
+    job(ids.normal), job(ids.eligibility, { minBuilderVerification: "verified" }), job(ids.currency, { budgetToken: "USD" }), job(ids.cost),
+    job(ids.competition, { maxSlots: 1, currentMaxSlots: 0 }), job(ids.capacity), job(ids.amount, { budgetAmount: "50" }), job(ids.lowFollowup),
+  ];
+  const idOf = (index: number) => String(job(index).jobId);
+  const inputs: OperatorInputs = {
+    revision: "3",
+    myself: { commitments: [{ id: "m1", label: "Myself 진행 중 잡", hours: "2", containerUnits: null }], complete: true, confirmedAt: "2026-12-06T12:00:00Z" },
+    jobs: {
+      [idOf(ids.normal)]: common({ competition: { count: 1, observedAt: "2026-12-06T12:00:00Z", source: "구매자 공개 답변" } }),
+      [idOf(ids.eligibility)]: common(),
+      [idOf(ids.currency)]: common(),
+      [idOf(ids.cost)]: common({ costs: [...commonCosts().filter(({ kind }) => kind !== "container"), line("containers", "container", "post_award", null, null, null, "box")] }),
+      [idOf(ids.competition)]: common(),
+      // Committed 2h plus this candidate's 7h post-award high estimate: 9h selected at once against 8h available.
+      [idOf(ids.capacity)]: common({ costs: [...commonCosts().filter(({ id }) => id !== "delivery"), line("delivery", "time", "post_award", "1.4", "2", "7")] }),
+      [idOf(ids.amount)]: common({ amount: null, amountSource: null }),
+      [idOf(ids.lowFollowup)]: common({ amount: "3", costs: [line("misc", "other", "post_award", "4", "5", "6")] }),
+    },
+  };
+  const weak: SemanticJudgment = { gateId: "followup", choice: "weak", source: "manual", confidence: null, reason: "향후 우선 고려 문구", evidenceHash: "e-f", at: "2026-12-06T00:00:00Z" };
+  const input = () => ({
+    run: run(jobs), evaluatedAt: "2026-12-07T00:00:00.000Z", criteria: null, inputs, economics, policy: RECOMMENDATION_POLICY,
+    judgments: Object.fromEntries(Object.values(ids).map((index) => [idOf(index), judged(idOf(index), index === ids.lowFollowup ? [weak] : [])])),
+  });
+  const result = evaluate(input());
+  const row = (index: number) => result.candidates.public.find(({ jobId }) => jobId === idOf(index));
+
+  it("reproduces each case's result and rank", () => {
+    const table = Object.entries(ids).map(([name, index]) => [name, row(index)?.outcome, row(index)?.rank]);
+    expect(table).toEqual([
+      ["normal", "pass", 1], ["eligibility", "hold", null], ["currency", "exclude", null], ["cost", "hold", null],
+      ["competition", "pass", 2], ["capacity", "hold", null], ["amount", "hold", null], ["lowFollowup", "exclude", null],
+    ]);
+    expect(result.candidates.public.slice(0, 2).map(({ jobId }) => jobId)).toEqual([idOf(ids.normal), idOf(ids.competition)]);
+  });
+  it("normal: passes with N_low 22.50 and low competition", () => {
+    expect(row(ids.normal)).toMatchObject({ A: "50", amountSource: "proposed", costLow: "15", costBase: "18", costHigh: "25",
+      netLow: "22.5", netBase: "29.5", netHigh: "32.5", competition: "low", lane: "one_off", rank: 1 });
+    expect(row(ids.normal)?.gateResults.every(({ status }) => status === "pass")).toBe(true);
+    expect(gateOf(row(ids.normal), "schedule_capacity")?.reason).toContain("약정 2시간 + 이 후보 3.4시간 = 5.4시간, 가용 8시간");
+  });
+  it("unconfirmed eligibility holds without a rank", () => {
+    expect(gateOf(row(ids.eligibility), "eligibility")).toMatchObject({ status: "hold", reason: "자격 미확인: verified 배지 요구, 수행 주체 증거 없음" });
+  });
+  it("USD is excluded even with a positive net payout", () => {
+    expect(row(ids.currency)?.netLow).toBe("22.5");
+    expect(gateOf(row(ids.currency), "currency")?.status).toBe("exclude");
+  });
+  it("unknown container cost holds with no N, never as zero", () => {
+    expect([row(ids.cost)?.netLow, row(ids.cost)?.netBase, row(ids.cost)?.netHigh, row(ids.cost)?.costBase]).toEqual([null, null, null, null]);
+    expect(gateOf(row(ids.cost), "economics")).toMatchObject({ status: "hold", reason: "비용 불명: 컨테이너 containers: 수량 미확인(0으로 대체하지 않음)" });
+  });
+  it("unknown competition passes behind the normal case on the same money, with no bonus", () => {
+    expect(row(ids.competition)).toMatchObject({ competition: "unknown", netLow: "22.5", netBase: "29.5", rank: 2,
+      tieNote: "실수령·구매 이력 동률, 경쟁 낮음 우선(높음·미확인은 가점 없음)", overlappingRangeWarning: true });
+    expect(row(ids.normal)?.overlappingRangeWarning).toBe(true);
+    expect(row(ids.competition)?.sortKey).toEqual(["lane:one_off", "netLow:22.5", "netBase:29.5", "buyerHistory:unknown", "competition:unknown", "followup:unknown", `jobId:${idOf(ids.competition)}`]);
+  });
+  it("concurrent wins over capacity hold as capacity_hold", () => {
+    expect(gateOf(row(ids.capacity), "schedule_capacity")).toMatchObject({ status: "hold",
+      reason: "capacity_hold: 동시 선정 시 약정 2시간 + 이 후보 7시간 = 9시간, 가용 8시간 초과(입찰 자동 철회 없음)" });
+    expect(row(ids.capacity)?.capacityScenario).toBe("동시 선정 시 약정 2시간 + 이 후보 7시간 = 9시간, 가용 8시간");
+  });
+  it("a missing amount holds and the budget is not copied into A", () => {
+    expect([row(ids.amount)?.A, row(ids.amount)?.amountSource, row(ids.amount)?.netLow]).toEqual([null, null, null]);
+    expect(gateOf(row(ids.amount), "economics")?.reason).toBe("제안 예정액(A) 필요: 공고 예산(50 USDC)은 A로 쓰지 않음");
+  });
+  it("low income with a weak follow-up is excluded at N_high = -1.15", () => {
+    expect(row(ids.lowFollowup)).toMatchObject({ netHigh: "-1.15", followup: "weak", outcome: "exclude" });
+    expect(gateOf(row(ids.lowFollowup), "economics")).toMatchObject({ status: "exclude", reason: "경제성 제외: 상한 N_high=-1.15 ≤ 0, 후속 약속으로 손실 상쇄 안 함" });
+  });
+  it("gives the same output hash for the same inputs and another one after an input changes", () => {
+    const again = evaluate(structuredClone(input()));
+    expect([again.outputHash, again.inputHash, again.inputsRevision]).toEqual([result.outputHash, result.inputHash, 3]);
+    const changed = input();
+    changed.inputs = { ...inputs, jobs: { ...inputs.jobs, [idOf(ids.normal)]: common({ amount: "51" }) } };
+    expect(evaluate(changed).outputHash).not.toBe(result.outputHash);
+  });
+  it("holds capacity while the Myself list is not confirmed complete", () => {
+    const unconfirmed = evaluate({ ...input(), inputs: { ...inputs, myself: { ...inputs.myself!, complete: false } } });
+    const normal = unconfirmed.candidates.public.find(({ jobId }) => jobId === idOf(ids.normal));
+    expect(gateOf(normal, "schedule_capacity")).toMatchObject({ status: "hold", reason: expect.stringContaining("capacityComplete=false") });
+    expect([normal?.outcome, normal?.rank, normal?.netLow]).toEqual(["hold", null, "22.5"]);
+  });
+});
+
+describe("ranking order", () => {
+  const economics: EconomicsSnapshot = { hourlyRate: "1", costTableVersion: "v", availableHours: "100", containerLimit: null, sha256: "x", rates: [] };
+  const costs = (low: string, base: string, high: string): CostLine[] => [
+    { id: "t", kind: "time", phase: "post_award", rateId: null, label: "", low: "1", base: "1", high: "1" },
+    { id: "o", kind: "other", phase: "post_award", rateId: null, label: "", low, base, high }];
+  const lane = (id: string, choice: string): SemanticJudgment => ({ gateId: "lane", choice, source: "manual", confidence: null, reason: "", evidenceHash: id, at: "2026-12-06T00:00:00Z" });
+  function ranked(entries: { index: number; amount: string; cost: [string, string, string]; lane?: string; buyer?: boolean; followup?: string }[]) {
+    const jobs = entries.map(({ index }) => job(index));
+    const idOf = (index: number) => String(job(index).jobId);
+    const result = evaluate({
+      run: run(jobs), evaluatedAt: "2026-12-07T00:00:00.000Z", criteria: null, economics, policy: RECOMMENDATION_POLICY,
+      inputs: { revision: "1", myself: { commitments: [], complete: true, confirmedAt: "2026-12-06T00:00:00Z" },
+        jobs: Object.fromEntries(entries.map((entry) => [idOf(entry.index), { amount: entry.amount, amountSource: "proposed" as const, costs: costs(...entry.cost), competition: null,
+          buyerHistory: entry.buyer ? { completed: 3, paid: 3, openDisputes: 0, source: "구매자 내역", checkedAt: "2026-12-06T00:00:00Z" } : null }])) },
+      judgments: Object.fromEntries(entries.map((entry) => [idOf(entry.index), [...confirmed(idOf(entry.index)), lane(idOf(entry.index), entry.lane ?? "one_off"),
+        ...(entry.followup ? [{ ...lane(idOf(entry.index), entry.followup), gateId: "followup" as const }] : [])]])),
+    });
+    return result.candidates.public.map((row) => [row.jobId.slice(-3), row.lane, row.rank, row.overlappingRangeWarning, row.tieNote ?? null]);
+  }
+  it("orders by N_low, then N_base, per lane, and marks only overlapping neighbours", () => {
+    expect(ranked([
+      { index: 201, amount: "100", cost: ["10", "20", "30"] }, // N 64..84, base 74
+      { index: 202, amount: "100", cost: ["10", "10", "30"] }, // N 64..84, base 84
+      { index: 203, amount: "200", cost: ["10", "10", "10"] }, // N 179..179
+      { index: 204, amount: "100", cost: ["1", "1", "1"], lane: "operated" },
+    ])).toEqual([
+      ["203", "one_off", 1, false, null],
+      ["202", "one_off", 2, true, null],
+      ["201", "one_off", 3, true, "N_low 동률, N_base가 높은 후보 우선"],
+      ["204", "operated", 1, false, null],
+    ]);
+  });
+  it("breaks a money tie by buyer history before competition, then follow-up strength, then jobId", () => {
+    expect(ranked([
+      { index: 301, amount: "10", cost: ["1", "1", "1"] },
+      { index: 302, amount: "10", cost: ["1", "1", "1"], followup: "strong" },
+      { index: 303, amount: "10", cost: ["1", "1", "1"], buyer: true },
+      { index: 304, amount: "10", cost: ["1", "1", "1"] },
+    ]).map((entry) => [entry[0], entry[4]])).toEqual([
+      ["303", null],
+      ["302", "실수령 동률, 확인된 긍정 구매 이력 우선"],
+      ["301", "실수령·구매 이력·경쟁 동률, 후속 강도 순"],
+      ["304", "모든 기준 동률, jobId 오름차순"],
+    ]);
+  });
+  it("lets a weak follow-up never outrank a higher net payout", () => {
+    expect(ranked([
+      { index: 401, amount: "10", cost: ["1", "1", "1"], followup: "strong" },
+      { index: 402, amount: "11", cost: ["1", "1", "1"] },
+    ]).map((entry) => entry[0])).toEqual(["402", "401"]);
   });
 });

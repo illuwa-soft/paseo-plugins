@@ -1,3 +1,4 @@
+import { displayDecimal } from "../shared/decimal";
 import { RECOMMENDATION_POLICY, type Candidate, type Evaluation, type GateId, type GateStatus, type PartialReason, type ProfileRecommendations, type RunMeta, type Visibility } from "../shared/recommendation";
 
 export type StatusColor = "statusSuccess" | "statusWarning" | "statusDanger";
@@ -62,7 +63,61 @@ export function runLines(run: RunMeta): string[] {
     `${partialLabel(run)} · GET ${run.pages.length}페이지 · 잡 ${run.jobs}건${failed.length ? ` · 실패 ${failed.join(", ")}` : ""}`,
     `원문 hash ${run.contentHash.slice(0, 12)} · 정책 ${run.policyVersion} · 판정표 ${run.gateTableVersion}`,
     `비용표 ${run.costTableVersion} · 기준 ${run.criteria ? `${run.criteria.revision}(${run.criteria.sha256.slice(0, 12)})` : "스냅샷 없음"}`,
+    economicsLine(run.economics ?? null),
   ];
+}
+
+/** The rate and capacity settings the run stored, so a reader sees which values the ranking used. */
+export function economicsLine(economics: RunMeta["economics"]): string {
+  if (!economics) return "단가 설정 스냅샷 없음: 설정 화면의 단가는 다음 보드 수집 run부터 반영됩니다";
+  const value = (text: string | null, unit: string) => text === null ? "설정 없음" : `${text}${unit}`;
+  return `단가표 ${economics.costTableVersion || "버전 없음"}(${economics.sha256.slice(0, 12)}) · 시간단가 ${value(economics.hourlyRate, " USDC")}`
+    + ` · 단가 ${economics.rates.length}개 · 가용 ${value(economics.availableHours, "시간")} · 컨테이너 한도 ${value(economics.containerLimit, "")}`;
+}
+
+const lanes: Record<string, string> = { one_off: "일회성", operated: "운영형" };
+export function laneLabel(lane: string | null): string { return lane ? lanes[lane] ?? lane : "lane 미분류"; }
+
+type Tone = StatusColor | "foregroundMuted";
+const competitions: Record<Candidate["competition"], { label: string; color: Tone }> = {
+  low: { label: "경쟁 낮음", color: "statusSuccess" },
+  high: { label: "경쟁 높음", color: "statusWarning" },
+  unknown: { label: "경쟁 미확인", color: "foregroundMuted" },
+};
+export function competitionLabel(value: Candidate["competition"]): { label: string; color: Tone } { return competitions[value]; }
+
+export function buyerHistoryLabel(value: Candidate["buyerHistory"]): string {
+  return value === "positive" ? "구매 이력 확인(완료·지급 있음, 미해결 분쟁 없음)" : "구매 이력 미확인";
+}
+
+const followups: Record<Candidate["followup"], string> = { strong: "후속 강함", weak: "후속 약함", none: "후속 없음", unknown: "후속 미확인" };
+export function followupLabel(value: Candidate["followup"]): string { return followups[value]; }
+
+const usdc = (value: string) => `${displayDecimal(value)} USDC`;
+const amountSources: Record<string, string> = { proposed: "제안 예정액", existing_bid: "기존 입찰액" };
+
+/** Amount, cost and net payout lines; values are exact decimals, rounded to cents only here. */
+export function moneyLines(row: Pick<Candidate, "A" | "amountSource" | "costLow" | "costBase" | "costHigh" | "netLow" | "netBase" | "netHigh">): string[] {
+  if (row.A === null) return ["실수령 순위 없음: 제안 예정액(A) 없음, 공고 예산은 A로 쓰지 않음"];
+  const lines = [`A ${usdc(row.A)}(${amountSources[row.amountSource ?? ""] ?? "출처 없음"})`];
+  if (row.costLow === null || row.costBase === null || row.costHigh === null) return [...lines, "비용 불명: 실수령 계산 없음"];
+  lines.push(`비용 ${usdc(row.costLow)} ~ ${usdc(row.costHigh)} (base ${usdc(row.costBase)})`);
+  if (row.netLow !== null && row.netBase !== null && row.netHigh !== null) {
+    lines.push(`실수령 N ${usdc(row.netLow)} ~ ${usdc(row.netHigh)} (base ${usdc(row.netBase)}) · 선정·검수 통과 조건부 추정`);
+  }
+  return lines;
+}
+
+export const OVERLAP_NOTE = "확실한 우열 아님: 인접 후보와 실수령 범위가 겹침";
+
+/** The rank badge of a pass row, e.g. "일회성 1위"; null for a row without a rank. */
+export function rankText(row: Pick<Candidate, "rank" | "lane">): string | null {
+  return row.rank === null ? null : `${laneLabel(row.lane)} ${row.rank}위`;
+}
+
+/** The evidence line under a row: competition, buyer history and follow-up, never a bonus without evidence. */
+export function evidenceLine(row: Pick<Candidate, "competition" | "buyerHistory" | "followup">): string {
+  return [competitionLabel(row.competition).label, buyerHistoryLabel(row.buyerHistory), followupLabel(row.followup)].join(" · ");
 }
 
 export function budgetText(row: Pick<Candidate, "budgetAmount" | "budgetToken">): string {

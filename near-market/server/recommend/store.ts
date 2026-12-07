@@ -2,6 +2,7 @@ import { link, mkdir, open, readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { economicsSnapshot, type EconomicsSnapshot } from "../../shared/economics";
 import { partialReasons, RECOMMENDATION_POLICY } from "../../shared/recommendation";
 import { workerRoot } from "../poller";
 import { sha256 } from "./canonical";
@@ -17,7 +18,11 @@ const runSchema = z.object({
   complete: z.boolean(), partialReasons: z.array(z.enum(partialReasons)), contentHash: z.string(),
   policyVersion: z.string(), gateTableVersion: z.string(), costTableVersion: z.string(),
   criteria: z.object({ revision: z.string(), sha256: z.string() }).nullable(), pages: z.array(pageSchema),
+  economics: economicsSnapshot.nullable().optional(),
 });
+
+/** A stored run: the collected board plus the rate and capacity settings it was stored with (#73). */
+export type StoredRun = BoardRun & { economics?: EconomicsSnapshot | null };
 
 /**
  * Recommendation runs for one profile, apart from the assignment state: this directory has no
@@ -52,7 +57,7 @@ export class RunStore {
   }
 
   /** Writes a run once. An existing file is never replaced: link fails with EEXIST instead. */
-  async save(run: BoardRun): Promise<string> {
+  async save(run: StoredRun): Promise<string> {
     runSchema.parse(run);
     await mkdir(this.runs, { recursive: true, mode: 0o700 });
     const name = `${run.startedAt.replace(/[:.]/g, "-")}-${run.runId}.json`;
@@ -68,13 +73,13 @@ export class RunStore {
     return name;
   }
 
-  async latest(): Promise<BoardRun | null> {
+  async latest(): Promise<StoredRun | null> {
     const name = (await this.names()).at(-1);
     return name === undefined ? null : await this.read(name);
   }
 
-  async read(name: string): Promise<BoardRun> {
-    return runSchema.parse(JSON.parse(await readFile(join(this.runs, name), "utf8"))) as BoardRun;
+  async read(name: string): Promise<StoredRun> {
+    return runSchema.parse(JSON.parse(await readFile(join(this.runs, name), "utf8"))) as StoredRun;
   }
 
   async list(): Promise<string[]> { return this.names(); }

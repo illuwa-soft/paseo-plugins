@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Candidate, Evaluation, RunMeta } from "../shared/recommendation";
 import { RECOMMENDATION_POLICY } from "../shared/recommendation";
-import { budgetText, EMPTY_RUN_NOTE, errorLabel, gateLabel, headline, outcomeLabel, partialLabel, runLines, sections, sourceLabel } from "./recommendation-view";
+import { budgetText, buyerHistoryLabel, competitionLabel, economicsLine, EMPTY_RUN_NOTE, errorLabel, evidenceLine, followupLabel, gateLabel, headline, laneLabel, moneyLines, outcomeLabel, OVERLAP_NOTE, partialLabel, rankText, runLines, sections, sourceLabel } from "./recommendation-view";
 
 const row = (patch: Partial<Candidate>): Candidate => ({
   jobId: "job-1", title: "작업", visibility: "public", jobKind: "standard", jobStatus: "open", budgetAmount: "50", budgetToken: "USDC",
@@ -82,5 +82,34 @@ describe("recommendation sections", () => {
       ["public:exclude", "공개 표준 후보 · 제외 1", "statusDanger", ["b"]],
       ["private", "비공개 에이전트 가시성 항목 1", null, ["c"]],
     ]);
+  });
+});
+
+describe("net payout display (#73)", () => {
+  it("rounds only for display and keeps an absent amount apart from the budget", () => {
+    expect(moneyLines(row({ A: null }))).toEqual(["실수령 순위 없음: 제안 예정액(A) 없음, 공고 예산은 A로 쓰지 않음"]);
+    expect(moneyLines(row({ A: "50", amountSource: "proposed" }))).toEqual(["A 50.00 USDC(제안 예정액)", "비용 불명: 실수령 계산 없음"]);
+    expect(moneyLines(row({ A: "3", amountSource: "existing_bid", costLow: "3.2", costBase: "3.9", costHigh: "4", netLow: "-1.15", netBase: "-1.05", netHigh: "-0.0005" }))).toEqual([
+      "A 3.00 USDC(기존 입찰액)", "비용 3.20 USDC ~ 4.00 USDC (base 3.90 USDC)", "실수령 N -1.15 USDC ~ 0.00 USDC (base -1.05 USDC) · 선정·검수 통과 조건부 추정",
+    ]);
+  });
+  it("labels competition, buyer history, follow-up and lane without inventing a bonus", () => {
+    expect([competitionLabel("low"), competitionLabel("high"), competitionLabel("unknown")]).toEqual([
+      { label: "경쟁 낮음", color: "statusSuccess" }, { label: "경쟁 높음", color: "statusWarning" }, { label: "경쟁 미확인", color: "foregroundMuted" },
+    ]);
+    expect([buyerHistoryLabel("positive"), buyerHistoryLabel("unknown")]).toEqual(["구매 이력 확인(완료·지급 있음, 미해결 분쟁 없음)", "구매 이력 미확인"]);
+    expect([followupLabel("strong"), followupLabel("weak"), followupLabel("none"), followupLabel("unknown")]).toEqual(["후속 강함", "후속 약함", "후속 없음", "후속 미확인"]);
+    expect([laneLabel("one_off"), laneLabel("operated"), laneLabel(null)]).toEqual(["일회성", "운영형", "lane 미분류"]);
+    expect(evidenceLine(row({}))).toBe("경쟁 미확인 · 구매 이력 미확인 · 후속 미확인");
+  });
+  it("shows the rank per lane and the overlap warning text", () => {
+    expect(rankText(row({ rank: 2, lane: "one_off" }))).toBe("일회성 2위");
+    expect(rankText(row({ rank: null }))).toBeNull();
+    expect(OVERLAP_NOTE).toContain("확실한 우열 아님");
+  });
+  it("names the rate snapshot the run used, or says there is none", () => {
+    expect(economicsLine(null)).toContain("다음 보드 수집 run부터");
+    expect(economicsLine({ hourlyRate: "5", costTableVersion: "ops-1", rates: [], availableHours: null, containerLimit: "10", sha256: "d".repeat(64) }))
+      .toBe("단가표 ops-1(dddddddddddd) · 시간단가 5 USDC · 단가 0개 · 가용 설정 없음 · 컨테이너 한도 10");
   });
 });

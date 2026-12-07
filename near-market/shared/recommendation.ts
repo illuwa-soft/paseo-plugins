@@ -1,5 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
+import { economicsSnapshot, operatorInputs } from "./economics";
 
 /**
  * recommendation-v1 policy values (#65, #69). Changing any value means a new policy version, so a
@@ -21,7 +22,10 @@ export const RECOMMENDATION_POLICY = {
   maxStoredRuns: 96,
   /** Runs older than this are removed, except the newest one, which stays on show (#69: 30 days). */
   maxRunAgeMs: 30 * 24 * 60 * 60_000,
-  /** The cost table a run is evaluated with; operator cost inputs arrive in a later ticket. */
+  /**
+   * The cost formula version: C = token + container + time + other over low/base/high lines, and
+   * N = A×feeMultiplier − C. The operator's rate values and their own version are copied into each run.
+   */
   costTableVersion: "recommendation-v1.costs.1",
   /** The only budget token a candidate can pass on. */
   passCurrency: "USDC",
@@ -66,7 +70,7 @@ const candidate = z.object({
   lane: z.string().nullable(),
   gateResults: z.array(gateResult),
   missing: z.array(missingField),
-  // Economics fields stay null until operator inputs exist (#73); a budget is never copied into A.
+  // Economics fields stay null without operator inputs; a budget is never copied into A.
   amountSource: z.string().nullable(),
   A: z.string().nullable(),
   costLow: z.string().nullable(),
@@ -83,6 +87,8 @@ const candidate = z.object({
   sortKey: z.array(z.string()).nullable(),
   rank: z.number().int().nullable(),
   overlappingRangeWarning: z.boolean(),
+  /** Which sort key separated this row from the one ranked just above it, when the net payout tied. */
+  tieNote: z.string().nullable().optional(),
 });
 export type Candidate = z.infer<typeof candidate>;
 
@@ -114,6 +120,8 @@ const runMeta = z.object({
   gateTableVersion: z.string(),
   costTableVersion: z.string(),
   criteria: z.object({ revision: z.string(), sha256: z.string() }).nullable(),
+  /** The rate and capacity settings copied into the run when it was stored; absent on older runs. */
+  economics: economicsSnapshot.nullable().optional(),
   pages: z.array(pageMeta),
   jobs: z.number().int(),
 });
@@ -125,6 +133,8 @@ const evaluation = z.object({
   criteria: z.object({ revision: z.string(), sha256: z.string() }).nullable(),
   inputHash: z.string(),
   outputHash: z.string(),
+  /** The operator input revision the evaluation read, or null without one. */
+  inputsRevision: z.number().int().nullable().optional(),
   evaluatedAt: z.string(),
   counts: z.object({ pass: z.number().int(), hold: z.number().int(), exclude: z.number().int() }),
   candidates: z.object({ public: z.array(candidate), private: z.array(candidate), quote: z.array(candidate) }),
@@ -138,6 +148,8 @@ const profileRecommendations = z.object({
   error: z.enum(["vault-locked", "collect-failed", "store-failed"]).nullable(),
   run: runMeta.nullable(),
   evaluation: evaluation.nullable(),
+  /** The latest operator inputs, for the editor; null before the first save. */
+  inputs: operatorInputs.nullable().optional(),
 });
 export type ProfileRecommendations = z.infer<typeof profileRecommendations>;
 const recommendations = z.object({ profiles: z.array(profileRecommendations) });

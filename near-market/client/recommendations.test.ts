@@ -1,14 +1,16 @@
 import { isValidElement, type ReactElement } from "react";
 import { expect, it, vi } from "vitest";
 import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
+import { saveInputs } from "../shared/economics";
 import { readRecommendations, type Candidate, type Recommendations as Data } from "../shared/recommendation";
 import { Recommendations } from "./recommendations";
 
 const mocks = vi.hoisted(() => ({ data: undefined as Data | undefined, states: [] as unknown[], contracts: [] as unknown[], read: vi.fn() }));
-vi.mock("react", async (original) => ({ ...await original<typeof import("react")>(), useState: () => [mocks.states.shift(), vi.fn()] }));
+vi.mock("react", async (original) => ({ ...await original<typeof import("react")>(), useState: (initial: unknown) => [mocks.states.length > 0 ? mocks.states.shift() : typeof initial === "function" ? (initial as () => unknown)() : initial, vi.fn()] }));
 vi.mock("@getpaseo/plugin/client", () => ({ useRpc: (contract: unknown) => { mocks.contracts.push(contract); return mocks.read; } }));
 vi.mock("@tanstack/react-query", () => ({ useQuery: () => ({ data: mocks.data, refetch: vi.fn() }) }));
 vi.mock("react-native", () => ({ Text: "Text", View: "View", Pressable: "Pressable" }));
+vi.mock("@getpaseo/plugin/client/ui", () => ({ SettingsAction: "SettingsAction", SettingsCard: "SettingsCard", SettingsInput: "SettingsInput", SettingsSelect: "SettingsSelect", SettingsSwitch: "SettingsSwitch" }));
 
 type Props = { children?: unknown; onPress?: () => void; accessibilityRole?: string };
 /** Renders function components shallowly so every host element of the tree is visible. */
@@ -59,6 +61,30 @@ it("shows run metadata, partial state and gate reasons, with no bid action anywh
   const pressables = tree.filter((element) => element.type === "Pressable").map((element) => text(element.props.children));
   expect(pressables.length).toBeGreaterThan(0);
   expect(pressables.filter((label) => /입찰|제출|bid/i.test(label))).toEqual([]);
-  // The list reaches the daemon through the read-only recommendations RPC only.
-  expect(new Set(mocks.contracts)).toEqual(new Set([readRecommendations]));
+  // The list reaches the daemon through the read-only recommendations RPC and the inputs save only; neither calls the market.
+  expect(new Set(mocks.contracts)).toEqual(new Set([readRecommendations, saveInputs]));
+  // No action of the inputs editor bids either.
+  const actions = tree.filter((element) => element.type === "SettingsAction").map((element) => String((element.props as { actionLabel?: string }).actionLabel));
+  expect(actions).toContain("입력 저장");
+  expect(actions.filter((label) => /입찰|제출|bid/i.test(label))).toEqual([]);
+  expect(all).toContain("실수령 순위 없음: 제안 예정액(A) 없음, 공고 예산은 A로 쓰지 않음");
+  expect(all).toContain("경쟁 미확인 · 구매 이력 미확인 · 후속 미확인");
+});
+
+it("shows the lane rank, net range rounded for display and the overlap warning of a ranked row", () => {
+  const ranked = { ...row("pass-1", "pass", [gate("economics", "pass", "N_low 22.5 > 0")]), lane: "one_off", rank: 1, A: "50", amountSource: "proposed" as const,
+    costLow: "15", costBase: "18", costHigh: "25", netLow: "22.5", netBase: "29.5", netHigh: "32.5", competition: "low" as const,
+    overlappingRangeWarning: true, tieNote: "실수령·구매 이력 동률, 경쟁 낮음 우선(높음·미확인은 가점 없음)" };
+  mocks.data = { profiles: [{ handle: "illuwa-soft", refreshing: false, lastCheckedAt: null, error: null, run: null,
+    evaluation: { policyVersion: "recommendation-v1", gateTableVersion: "g", criteria: null, inputHash: "i", outputHash: "o".repeat(12), evaluatedAt: "t", inputsRevision: 3,
+      counts: { pass: 1, hold: 0, exclude: 0 }, candidates: { public: [ranked], private: [], quote: [] } },
+    inputs: { revision: 3, savedAt: "t", jobs: {}, myself: null } }] };
+  mocks.states = ["pass-1", ["public:pass"], null];
+  const tree = elements(Recommendations({ handle: "illuwa-soft", hostId: "host", colors: {} as PluginSurfaceProps["theme"]["colors"] }));
+  const all = text(tree.filter((element) => element.type === "Text"));
+  expect(all).toContain("일회성 1위");
+  expect(all).toContain("확실한 우열 아님");
+  expect(all).toContain("실수령 N 22.50 USDC ~ 32.50 USDC (base 29.50 USDC) · 선정·검수 통과 조건부 추정");
+  expect(all).toContain("순위 근거: 실수령·구매 이력 동률, 경쟁 낮음 우선");
+  expect(all).toContain("Myself 약정 전체 입력 확인 없음(용량 보류) · 입력 revision 3");
 });

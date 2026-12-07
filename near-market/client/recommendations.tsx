@@ -2,8 +2,13 @@ import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
+import type { OperatorInputsDocument } from "../shared/economics";
 import { readRecommendations, type Candidate } from "../shared/recommendation";
-import { budgetText, EMPTY_RUN_NOTE, errorLabel, gateLabel, headline, outcomeLabel, RECOMMENDATION_NOTE, runLines, sections, sourceLabel } from "./recommendation-view";
+import { JobInputsEditor, MyselfEditor } from "./inputs-editor";
+import {
+  budgetText, competitionLabel, EMPTY_RUN_NOTE, errorLabel, evidenceLine, gateLabel, headline, moneyLines, outcomeLabel, OVERLAP_NOTE, rankText,
+  RECOMMENDATION_NOTE, runLines, sections, sourceLabel,
+} from "./recommendation-view";
 
 type Colors = PluginSurfaceProps["theme"]["colors"];
 
@@ -11,13 +16,19 @@ function Muted({ colors, children }: { colors: Colors; children: string }) {
   return <Text style={{ fontSize: 12, lineHeight: 18, color: colors.foregroundMuted }}>{children}</Text>;
 }
 
-function CandidateRow({ row, colors, expanded, onToggle }: { row: Candidate; colors: Colors; expanded: boolean; onToggle: () => void }) {
+interface InputsContext { handle: string; inputs: OperatorInputsDocument | null; onSaved: () => void }
+
+function CandidateRow({ row, colors, expanded, onToggle, editing }: { row: Candidate; colors: Colors; expanded: boolean; onToggle: () => void; editing: InputsContext }) {
   const outcome = outcomeLabel(row.outcome);
+  const rank = rankText(row);
+  const revision = editing.inputs?.revision ?? 0;
   return <View style={{ borderBottomWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, paddingHorizontal: 8, paddingVertical: 6 }}>
     <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={onToggle}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
         <Text numberOfLines={1} style={{ color: colors.foreground, fontWeight: "700", flexShrink: 1, lineHeight: 20 }}>{expanded ? "▾" : "▸"} {row.title ?? row.jobId}</Text>
         <Text style={{ color: colors[outcome.color], backgroundColor: colors.surface0, borderRadius: 4, paddingHorizontal: 4, fontSize: 11 }}>{outcome.label}</Text>
+        {rank && <Text style={{ color: colors.foreground, backgroundColor: colors.surface0, borderRadius: 4, paddingHorizontal: 4, fontSize: 11 }}>{rank}</Text>}
+        {row.overlappingRangeWarning && <Text style={{ color: colors.statusWarning, fontSize: 11 }}>확실한 우열 아님</Text>}
       </View>
       <Text numberOfLines={expanded ? undefined : 1} style={{ fontSize: 12, lineHeight: 20, color: colors.foregroundMuted }}>{budgetText(row)} · {headline(row)}</Text>
     </Pressable>
@@ -32,7 +43,13 @@ function CandidateRow({ row, colors, expanded, onToggle }: { row: Candidate; col
         </View>;
       })}
       {row.missing.length > 0 && <Muted colors={colors}>{`없는 필드: ${row.missing.map(({ field, reason }) => `${field}(${reason})`).join(", ")}`}</Muted>}
-      <Muted colors={colors}>{`경쟁 미확인 · 구매 이력 미확인 · 실수령 순위 없음(제안 예정액 없음)`}</Muted>
+      {moneyLines(row).map((line, index) => <Text key={index} style={{ fontSize: 12, lineHeight: 18, color: colors.foreground }}>{line}</Text>)}
+      <Text style={{ fontSize: 12, lineHeight: 18, color: colors[competitionLabel(row.competition).color] }}>{evidenceLine(row)}</Text>
+      {row.overlappingRangeWarning && <Text style={{ fontSize: 12, lineHeight: 18, color: colors.statusWarning }}>{OVERLAP_NOTE}</Text>}
+      {row.tieNote && <Muted colors={colors}>{`순위 근거: ${row.tieNote}`}</Muted>}
+      {row.capacityScenario && <Muted colors={colors}>{row.capacityScenario}</Muted>}
+      <JobInputsEditor key={`${row.jobId}:${revision}`} handle={editing.handle} jobId={row.jobId} revision={revision}
+        stored={editing.inputs?.jobs[row.jobId]} colors={colors} onSaved={editing.onSaved} />
     </View>}
   </View>;
 }
@@ -45,8 +62,10 @@ export function Recommendations({ handle, hostId, colors }: { handle: string; ho
   const [expanded, setExpanded] = useState<string | null>(null);
   const [opened, setOpened] = useState<string[]>(["public:pass"]);
   const [message, setMessage] = useState<string | null>(null);
+  const [myselfOpen, setMyselfOpen] = useState(false);
   const profile = data?.profiles.find((entry) => entry.handle === handle);
   const refreshing = profile?.refreshing ?? false;
+  const editing: InputsContext = { handle, inputs: profile?.inputs ?? null, onSaved: () => { void refetch(); } };
 
   async function collect() {
     setMessage(null);
@@ -69,7 +88,16 @@ export function Recommendations({ handle, hostId, colors }: { handle: string; ho
     {!isError && !profile?.run && <Muted colors={colors}>{data ? EMPTY_RUN_NOTE : "추천 목록을 불러오는 중…"}</Muted>}
     {profile?.run && <View style={{ gap: 2 }}>
       {runLines(profile.run).map((line, index) => <Text key={index} style={{ fontSize: 12, lineHeight: 18, color: index === 1 && !profile.run?.complete ? colors.statusWarning : colors.foregroundMuted }}>{line}</Text>)}
-      {profile.evaluation && <Muted colors={colors}>{`판정 출력 hash ${profile.evaluation.outputHash.slice(0, 12)} · 기준 ${profile.evaluation.criteria ? profile.evaluation.criteria.revision : "스냅샷 없음"}`}</Muted>}
+      {profile.evaluation && <Muted colors={colors}>{`판정 출력 hash ${profile.evaluation.outputHash.slice(0, 12)} · 기준 ${profile.evaluation.criteria ? profile.evaluation.criteria.revision : "스냅샷 없음"} · 입력 revision ${profile.evaluation.inputsRevision ?? "없음"}`}</Muted>}
+    </View>}
+    {profile && <View style={{ gap: 4 }}>
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded: myselfOpen }} onPress={() => setMyselfOpen(!myselfOpen)}>
+        <Text style={{ color: profile.inputs?.myself?.complete ? colors.foreground : colors.statusWarning, fontWeight: "600" }}>
+          {myselfOpen ? "▾" : "▸"} Myself 약정 {profile.inputs?.myself?.complete ? "확인됨" : "전체 입력 확인 없음(용량 보류)"} · 입력 revision {profile.inputs?.revision ?? 0}
+        </Text>
+      </Pressable>
+      {myselfOpen && <MyselfEditor key={profile.inputs?.revision ?? 0} handle={handle} revision={profile.inputs?.revision ?? 0}
+        stored={profile.inputs?.myself} colors={colors} onSaved={editing.onSaved} />}
     </View>}
     {profile?.evaluation && sections(profile.evaluation).map((section) => {
       const open = opened.includes(section.key);
@@ -79,7 +107,7 @@ export function Recommendations({ handle, hostId, colors }: { handle: string; ho
         </Pressable>
         {open && section.rows.length === 0 && <Muted colors={colors}>해당 후보가 없습니다.</Muted>}
         {open && section.rows.map((row) => <CandidateRow key={row.jobId} row={row} colors={colors} expanded={expanded === row.jobId}
-          onToggle={() => setExpanded(expanded === row.jobId ? null : row.jobId)} />)}
+          onToggle={() => setExpanded(expanded === row.jobId ? null : row.jobId)} editing={editing} />)}
       </View>;
     })}
   </View>;
