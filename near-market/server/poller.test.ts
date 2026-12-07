@@ -213,7 +213,10 @@ it.each(["legacy", "handle"])("keeps polling and signed webhooks working after v
   } finally { await webhook.stop(); await s.cleanup(); }
 });
 
-/** Waits until no tick is running or rerunning: a wake during setup reruns the tick at once (delay 0). */
+/**
+ * Waits, right after remember(), until the setup ticks are done: a wake during setup reruns the tick at once
+ * (nextPollAt = now). A later wake() keeps the old nextPollAt, so this cannot see a tick started by it.
+ */
 async function settled(s: { poller: { status(): { phase: string; nextPollAt: number | null } } }) {
   await vi.waitFor(() => {
     const { phase, nextPollAt } = s.poller.status();
@@ -238,7 +241,6 @@ it("submits an active assignment promptly after its worker turn ends and coalesc
     await vi.waitFor(() => expect(s.market.submit).toHaveBeenCalledWith(pendingId, "# Ready"));
     // The row is saved after submit resolves, and the phase was already "polling" before the hooks.
     await vi.waitFor(async () => expect((await s.state()).rows[pendingId].phase).toBe("submitted"));
-    await settled(s);
     expect(s.market.assignments).toHaveBeenCalledOnce();
   } finally { await s.cleanup(); }
 });
@@ -247,7 +249,6 @@ it("does not poll for unrelated, mismatched or terminal assignment agents", asyn
   const s = await pollerScenario();
   try {
     s.poller.remember(s.host);
-    await vi.waitFor(() => expect(s.poller.status().phase).toBe("polling"));
     await settled(s);
     vi.mocked(s.market.assignments).mockClear();
     const context = { paseo: s.host };
@@ -268,7 +269,6 @@ it("reruns a busy tick when the assignment worker finishes during its market req
   let release = () => {};
   try {
     s.poller.remember(s.host);
-    await vi.waitFor(() => expect(s.poller.status().phase).toBe("polling"));
     await settled(s);
     const request = new Promise<Assignment[]>((resolve) => { release = () => resolve([pendingItem]); });
     vi.mocked(s.market.assignments).mockClear().mockReturnValueOnce(request);
