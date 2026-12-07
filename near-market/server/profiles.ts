@@ -26,12 +26,13 @@ export function manageProfiles(server: PluginServerContext) {
       const [document, legacyOwner] = await Promise.all([settings.read(), legacy]);
       if (stopped) return [];
       const profiles = document.status === "ready" ? configuredProfiles(document.values) : [];
-      for (const [handle, entry] of entries) {
-        if (profiles.some((profile) => profile.handle === handle)) continue;
-        // The removed profile's in-flight tick finishes on its own; nothing waits on it here.
-        void entry.worker.stop();
-        entries.delete(handle);
-      }
+      // A profile re-added later reuses its root, so its old poller must be done writing first.
+      // They stay in entries until then, so a stop() meanwhile waits for the same stop() promises.
+      const removed = [...entries].filter(([handle]) => !profiles.some((profile) => profile.handle === handle));
+      await Promise.all(removed.map(([, entry]) => entry.worker.stop()));
+      removed.forEach(([handle]) => entries.delete(handle));
+      // stop() may have run while a removed profile's poller was stopping; start nothing after it.
+      if (stopped) return [];
       return profiles.map((config) => {
         const existing = entries.get(config.handle);
         if (existing) {

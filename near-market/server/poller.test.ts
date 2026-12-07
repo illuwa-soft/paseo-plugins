@@ -8,9 +8,9 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { configSchema } from "../shared/contracts";
 import type { Host } from "./agent";
-import { HostUnavailable } from "./delivery";
+import { HostUnavailable, PollerStopped } from "./delivery";
 import type { Assignment, Market } from "./market-client";
-import { startPoller } from "./poller";
+import { STOP_WAIT_MS, startPoller } from "./poller";
 
 afterEach(() => { vi.useRealTimers(); });
 
@@ -127,6 +127,63 @@ async function pollerScenario() {
   };
 }
 
+it("stop() waits for the in-flight tick's state write, and nothing writes after it", async () => {
+  const s = await pollerScenario();
+  let release = () => {};
+  s.agents.create.mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve("worker-agent"); }));
+  try {
+    s.poller.remember(s.host);
+    await vi.waitFor(() => expect(s.agents.create).toHaveBeenCalledOnce());
+    let stopped = false;
+    const stopping = s.poller.stop().then(() => { stopped = true; });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(stopped).toBe(false);
+    release();
+    await stopping;
+    const written = await readFile(s.statePath, "utf8");
+    expect(JSON.parse(written).rows[pendingId]).toMatchObject({ phase: "active", agentId: "worker-agent" });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(await readFile(s.statePath, "utf8")).toBe(written);
+  } finally { release(); await s.cleanup(); }
+});
+
+it("refuses a delivery after stop() without writing state", async () => {
+  const s = await pollerScenario();
+  await s.poller.stop();
+  try {
+    await expect(s.poller.deliver(s.config, { id: "d-1", event: "message.created", assignmentId: pendingId })).rejects.toBeInstanceOf(PollerStopped);
+    await expect(readFile(s.statePath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  } finally { await s.cleanup(); }
+});
+
+it("a turn hook queued behind the running tick resolves quietly when stop() refuses its read", async () => {
+  const s = await pollerScenario();
+  let release = () => {};
+  s.agents.create.mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve("worker-agent"); }));
+  try {
+    s.poller.remember(s.host);
+    await vi.waitFor(() => expect(s.agents.create).toHaveBeenCalledOnce());
+    const hook = s.hooks["agent.turn.after"]!(workerTurn, { paseo: s.host });
+    const stopping = s.poller.stop();
+    release();
+    await stopping;
+    await expect(hook).resolves.toBeUndefined();
+  } finally { release(); await s.cleanup(); }
+});
+
+it("stop() gives up waiting on a hung tick after STOP_WAIT_MS", async () => {
+  const s = await pollerScenario();
+  s.agents.create.mockImplementationOnce(() => new Promise(() => {}));
+  try {
+    s.poller.remember(s.host);
+    await vi.waitFor(() => expect(s.agents.create).toHaveBeenCalledOnce());
+    vi.useFakeTimers();
+    const stopping = s.poller.stop();
+    await vi.advanceTimersByTimeAsync(STOP_WAIT_MS);
+    await expect(stopping).resolves.toBeUndefined();
+  } finally { vi.useRealTimers(); await s.cleanup(); }
+});
+
 it("keeps hire.created pending without a host, then processes it as soon as a hook brings the host", async () => {
   const s = await pollerScenario();
   try {
@@ -220,31 +277,35 @@ it.each(["legacy", "handle"])("keeps polling and signed webhooks working after v
   } finally { await webhook.stop(); await s.cleanup(); }
 });
 
+/**
+ * Waits, right after remember(), until the setup ticks are done: a wake during setup reruns the tick at once
+ * (nextPollAt = now). A later wake() keeps the old nextPollAt, so this cannot see a tick started by it.
+ */
+async function settled(s: { poller: { status(): { phase: string; nextPollAt: number | null } } }) {
+  await vi.waitFor(() => {
+    const { phase, nextPollAt } = s.poller.status();
+    expect(phase).toBe("polling");
+    expect(nextPollAt! - Date.now()).toBeGreaterThan(1_000);
+  });
+}
+
 const workerTurn = { agent: { id: "worker-agent" }, turnId: "turn-1" };
 
 it("submits an active assignment promptly after its worker turn ends and coalesces repeated hooks", async () => {
   const s = await pollerScenario();
   try {
     s.poller.remember(s.host);
-    // Wait until the wake ticks are over and only the regular poll is scheduled, so no tick submits before the hooks.
-    await vi.waitFor(() => {
-      expect(s.poller.status().phase).toBe("polling");
-      expect(s.poller.status().nextPollAt! - Date.now()).toBeGreaterThan(10_000);
-    });
+    // Settle before the deliverable exists, so only the hooks' poll can submit it.
+    await settled(s);
     await mkdir(join(s.home, "plugin-data", "near-market", "deliverables"), { recursive: true });
     await writeFile(join(s.home, "plugin-data", "near-market", "deliverables", `${pendingId}.md`), "# Ready");
     s.agents.idle.mockResolvedValue(true);
     vi.mocked(s.market.assignments).mockClear();
     await Promise.all(Array.from({ length: 5 }, () => s.hooks["agent.turn.after"]!(workerTurn, { paseo: s.host })));
     await vi.waitFor(() => expect(s.market.submit).toHaveBeenCalledWith(pendingId, "# Ready"));
-    // The five hooks share exactly one poll: once that tick is over only the regular poll is scheduled.
-    await vi.waitFor(() => {
-      expect(s.poller.status().phase).toBe("polling");
-      expect(s.poller.status().nextPollAt! - Date.now()).toBeGreaterThan(10_000);
-    });
-    expect(s.market.assignments).toHaveBeenCalledOnce();
-    // The row is saved as submitted after market.submit returns, so wait for that write too.
+    // The row is saved after submit resolves, and the phase was already "polling" before the hooks.
     await vi.waitFor(async () => expect((await s.state()).rows[pendingId].phase).toBe("submitted"));
+    expect(s.market.assignments).toHaveBeenCalledOnce();
   } finally { await s.cleanup(); }
 });
 
@@ -252,8 +313,7 @@ it("does not poll for unrelated, mismatched or terminal assignment agents", asyn
   const s = await pollerScenario();
   try {
     s.poller.remember(s.host);
-    await vi.waitFor(() => expect(s.poller.status().phase).toBe("polling"));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await settled(s);
     vi.mocked(s.market.assignments).mockClear();
     const context = { paseo: s.host };
     await s.hooks["agent.turn.after"]!({ agent: { id: "other" } }, context);
@@ -273,8 +333,7 @@ it("reruns a busy tick when the assignment worker finishes during its market req
   let release = () => {};
   try {
     s.poller.remember(s.host);
-    await vi.waitFor(() => expect(s.poller.status().phase).toBe("polling"));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await settled(s);
     const request = new Promise<Assignment[]>((resolve) => { release = () => resolve([pendingItem]); });
     vi.mocked(s.market.assignments).mockClear().mockReturnValueOnce(request);
     s.listeners.forEach((listener) => listener());
@@ -305,8 +364,11 @@ it("keeps processing the rest of a tick when one assignment's thread read fails"
   vi.mocked(s.market.messages).mockRejectedValue(new Error("thread_unavailable"));
   try {
     s.poller.remember(s.host);
-    await vi.waitFor(async () => { expect((await s.state()).rows[pendingId]?.phase).toBe("active"); });
+    // The row turns active mid-tick; the phase becomes "polling" only when the tick finishes.
+    await vi.waitFor(async () => {
+      expect((await s.state()).rows[pendingId]?.phase).toBe("active");
+      expect(s.poller.status().phase).toBe("polling");
+    });
     expect((await s.state()).rows[failing.assignment.assignmentId]).toMatchObject({ phase: "submitted", agentId: null, attempts: 1 });
-    await vi.waitFor(() => expect(s.poller.status().phase).toBe("polling"));
   } finally { await s.cleanup(); }
 });

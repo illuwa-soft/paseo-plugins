@@ -134,10 +134,12 @@ export default function contribute(server: PluginServerContext) {
   server.handle(submitBid, (input) => observed(input.handle, submission.submit(input)));
   server.handle(readBidAttempt, (input) => submission.attempt(input));
   return async () => {
+    // The webhook goes first so it accepts no new request; a handler still running then gets PollerStopped
+    // instead of writing state, and runtime.stop() waits for the write in progress.
+    await webhook.stop();
     recommendations.stop();
     await retention.stop();
     await submission.stop();
     await runtime.stop();
-    await webhook.stop();
   };
 }

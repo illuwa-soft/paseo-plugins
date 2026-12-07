@@ -8,7 +8,7 @@ import { preferences, type BidScope, type Config, type ProfileStatus, type Statu
 import { assignmentAgents, ModelUnavailable, resolveModel, type Host } from "./agent";
 import { processAssignment, readDeliverable, type Agents } from "./assignment";
 import { createAnnouncer, createReworkAnnouncer } from "./attention";
-import { deliverEvent, HostUnavailable, oldestPending, settlePending, type Delivery, type DeliveryResult, type Worker } from "./delivery";
+import { deliverEvent, HostUnavailable, oldestPending, PollerStopped, settlePending, type Delivery, type DeliveryResult, type Worker } from "./delivery";
 import { BidsFailure, MarketClient, readToken, VaultLocked, MarketError, type Assignment, type Bids, type Market } from "./market-client";
 import { createBinding, selfEvidence, type BindingRecord } from "./binding";
 import { observeJob, projectJobs } from "./jobs";
@@ -16,6 +16,8 @@ import { StateStore, type State } from "./state";
 
 /** A webhook hire left pending this long without polling finishing it notifies the user. */
 export const PENDING_NOTICE_MS = 10 * 60_000;
+/** How long stop() waits for the in-flight tick and the state write in progress, so a hung market call cannot block unload. */
+export const STOP_WAIT_MS = 5_000;
 
 export interface PollerDeps {
   market(config: Config): Promise<Market>;
@@ -90,6 +92,8 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
   let failures = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let turnTimer: ReturnType<typeof setTimeout> | undefined;
+  let ticking: Promise<void> = Promise.resolve();
+  let stopping: Promise<void> | undefined;
   let pendingNoticed = false;
   const announce = createAnnouncer(server.notifications);
   const notice = createReworkAnnouncer(server.notifications);
@@ -97,8 +101,9 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
   // Polling and webhook deliveries take the state lock one at a time inside this process;
   // StateStore.locked still refuses a second process.
   let queue: Promise<unknown> = Promise.resolve();
+  // An action that starts after stop() is refused, queued before it or not: stop() waits only for the one running.
   function serial<T>(action: () => Promise<T>): Promise<T> {
-    const run = queue.then(action);
+    const run = queue.then(() => { if (stopped) throw new PollerStopped(); return action(); });
     queue = run.catch(() => {});
     return run;
   }
@@ -174,15 +179,12 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
     connection = "connected";
   }
 
-  // The tick in progress, so stop() can wait for its writes to land.
-  let running: Promise<void> = Promise.resolve();
   function tick(): Promise<void> {
-    if (stopped || busy) return running;
-    running = runTick();
-    return running;
+    if (stopped || busy) return ticking;
+    ticking = poll();
+    return ticking;
   }
-  async function runTick(): Promise<void> {
-    if (stopped || busy) return;
+  async function poll(): Promise<void> {
     busy = true;
     again = false;
     const manual = requested;
@@ -230,6 +232,7 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
       failures = 0;
       status.phase = config.enabled ? "polling" : "disabled";
     } catch (error) {
+      if (error instanceof PollerStopped) return;
       if (error instanceof HostUnavailable) { status.phase = "waiting-for-host"; return; }
       // Nothing was republished, so whatever bid list is on show is from an earlier poll.
       if (lastBids) bidsStale = true;
@@ -271,7 +274,7 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
         if (document.status !== "ready" || !document.values.enabled) return undefined;
         const state = await store.read(account(document.values));
         return Object.entries(state.rows).find(([, row]) => row.phase === "active" && row.agentId === event.agent.id)?.[0];
-      });
+      }).catch((error: unknown) => { if (error instanceof PollerStopped) return undefined; throw error; });
       if (!assignmentId || stopped) return;
       const snapshot = await context.paseo.agents.ref(event.agent.id).refresh().catch(() => null);
       if (snapshot?.agent.labels["near-market.assignment"] !== assignmentId || stopped) return;
@@ -330,15 +333,15 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
       try { return await rework(config, id); }
       finally { reworking.delete(id); }
     },
-    /** Stops the timers and hooks and resolves once a tick already running has finished its writes. */
-    async stop(): Promise<void> {
-      stopped = true;
-      if (timer) clearTimeout(timer);
-      if (turnTimer) clearTimeout(turnTimer);
-      unsubscribe();
-      off.forEach((cleanup) => cleanup());
-      await running;
-      await queue;
+    /** Resolves once the in-flight tick and the state write in progress finish, or after STOP_WAIT_MS; repeat calls share it. */
+    stop(): Promise<void> {
+      if (stopping) return stopping;
+      stopped = true; if (timer) clearTimeout(timer); if (turnTimer) clearTimeout(turnTimer); unsubscribe(); off.forEach((cleanup) => cleanup());
+      let cap: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<void>((resolve) => { cap = setTimeout(resolve, STOP_WAIT_MS); });
+      // The queue is read after the tick ends, so it includes the tick's last serial write.
+      stopping = Promise.race([ticking.then(() => queue), timeout]).then(() => {}).finally(() => clearTimeout(cap));
+      return stopping;
     },
   };
 
