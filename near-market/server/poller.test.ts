@@ -123,7 +123,7 @@ async function pollerScenario() {
   return {
     home, config, listeners, hooks, send, market, agents, poller, statePath, host, refresh,
     async state() { return JSON.parse(await readFile(statePath, "utf8")); },
-    async cleanup() { poller.stop(); vi.unstubAllEnvs(); await rm(home, { recursive: true, force: true }); },
+    async cleanup() { poller.stop(); vi.unstubAllEnvs(); await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }); },
   };
 }
 
@@ -299,6 +299,6 @@ it("keeps processing the rest of a tick when one assignment's thread read fails"
     s.poller.remember(s.host);
     await vi.waitFor(async () => { expect((await s.state()).rows[pendingId]?.phase).toBe("active"); });
     expect((await s.state()).rows[failing.assignment.assignmentId]).toMatchObject({ phase: "submitted", agentId: null, attempts: 1 });
-    expect(s.poller.status().phase).toBe("polling");
+    await vi.waitFor(() => expect(s.poller.status().phase).toBe("polling"));
   } finally { await s.cleanup(); }
 });
