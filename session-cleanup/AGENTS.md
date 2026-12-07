@@ -10,7 +10,8 @@ Takes over the hourly `bot-session-cleanup` launchd job (`run.sh` + `plan.py` in
 - The server bundle is evaluated without a file location, so the planner travels as a string:
   after editing `plan.py`, run `npm run sync-plan`. `server/plan.test.ts` fails when they differ.
 - The lock is `~/.local/state/illuwa-bots/bot-session-cleanup/run.lock` — the one `run.sh`
-  takes — so the plugin and the old job never run together. Do not move it.
+  takes — so the plugin and the old job never archive together. Do not move it. Only execute-mode
+  runs take it: a preview reads only and must never make `run.sh` skip a real cleanup.
 - The lock is a plain `mkdir`, like `run.sh`. It is reclaimed only when its owner pid is dead, or,
   with no owner file (a `run.sh` lock), after 24 hours. A live owner is never stolen, reclaim runs
   under `run.lock.reclaim` and moves the old lock to a tombstone, and release removes only a lock

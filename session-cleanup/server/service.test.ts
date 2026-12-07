@@ -19,23 +19,24 @@ async function setup(mode: "preview" | "execute", locked = false) {
   const dir = await mkdtemp(join(tmpdir(), "sc-svc-"));
   const execute = vi.fn(async (actions: readonly Explain["actions"][number][]) => actions.map((a) => ({ ...a, ok: true })));
   const release = vi.fn(async () => undefined);
+  const lock = vi.fn(async () => (locked ? null : release));
   const service = createService({
     readSettings: async () => ({ ...DEFAULT_SETTINGS, mode }),
     plan: async () => explain,
     execute,
-    lock: async () => (locked ? null : release),
+    lock,
     historyPath: join(dir, "history.jsonl"),
     stateDir: join(dir, "state"),
   });
-  return { service, execute, release };
+  return { service, execute, release, lock };
 }
 
 describe("service.run", () => {
   it("records the plan and executes nothing in preview mode", async () => {
-    const { service, execute, release } = await setup("preview");
+    const { service, execute, lock } = await setup("preview");
     const entry = await service.run("schedule");
     expect(execute).not.toHaveBeenCalled();
-    expect(release).toHaveBeenCalledOnce();
+    expect(lock).not.toHaveBeenCalled();
     expect(entry).toMatchObject({ mode: "preview", outcome: "ok", actions: [{ id: "a1", ok: null }] });
     expect((await service.history(5)).map((e) => e.id)).toEqual([entry.id]);
   });
@@ -44,6 +45,12 @@ describe("service.run", () => {
     const entry = await service.run("manual");
     expect(execute).toHaveBeenCalledOnce();
     expect(entry).toMatchObject({ outcome: "ok", actions: [{ id: "a1", ok: true }] });
+  });
+  it("plans in preview mode even while run.sh holds the lock", async () => {
+    const { service, lock } = await setup("preview", true);
+    const entry = await service.run("schedule");
+    expect(lock).not.toHaveBeenCalled();
+    expect(entry.outcome).toBe("ok");
   });
   it("skips while another run holds the lock", async () => {
     const { service, execute } = await setup("execute", true);

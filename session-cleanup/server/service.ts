@@ -93,7 +93,9 @@ export function createService(deps: ServiceDeps) {
     if (running) return finish({ outcome: "locked", error: "이미 실행 중입니다 (플러그인)", counts: null, actions: [] });
     running = true;
     try {
-      const release = await lock();
+      // Only execute mode archives, so only it takes run.lock; a read-only preview must
+      // never make run.sh skip a real cleanup.
+      const release = settings.mode === "execute" ? await lock() : async () => undefined;
       if (!release) {
         return finish({ outcome: "locked", error: `이미 실행 중입니다: ${lockPath()}`, counts: null, actions: [] });
       }

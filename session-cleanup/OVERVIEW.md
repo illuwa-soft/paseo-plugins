@@ -42,5 +42,5 @@ Settings → Plugins → Session cleanup when the preview looks right.
 Run history (the last 200 runs) is kept in the plugin's data directory. A lock directory, the
 resume counters and the Markdown report of each executed run live in
 `~/.local/state/illuwa-bots/bot-session-cleanup`, shared with the earlier launchd script so the two
-never run at once. Nothing is sent off the machine. Archiving a Paseo-owned worktree workspace
+never archive at once (preview runs do not take the lock). Nothing is sent off the machine. Archiving a Paseo-owned worktree workspace
 removes its worktree directory.
