@@ -80,6 +80,13 @@ const jobStatus = z.object({
   // Whose name a bid row was placed under; assignment rows leave it out.
   principal: z.enum(["agent-verified", "agent-unverified", "unknown"]).optional(),
 });
+/**
+ * Why a key's identity is not verified: no agent id in its own records, records or the public
+ * profile disagreeing, a profile that matches only by handle, an unreadable profile, or a key
+ * that was replaced and not yet checked again.
+ */
+export const BINDING_REASONS = ["no-evidence", "evidence-mismatch", "handle-only", "profile-unavailable", "key-rotated"] as const;
+export type BindingReason = typeof BINDING_REASONS[number];
 /** The web page listing bids placed as the person (Myself), which an agent key cannot read. */
 export const MYSELF_BIDS_URL = "https://market.near.ai/building/bids";
 /**
@@ -88,9 +95,12 @@ export const MYSELF_BIDS_URL = "https://market.near.ai/building/bids";
  */
 const bidScope = z.object({
   scope: z.literal("agent"),
-  // Whether the key's market identity was checked; always needs-check until credential binding (#72).
+  // Whether the key's market identity was matched by agent id (#72); a handle alone never verifies it.
   principal: z.enum(["verified", "needs-check"]),
+  // The verified handle; null whenever principal is needs-check.
   handle: z.string().nullable(),
+  // Why the identity still needs a check; null when verified or before the first check.
+  principalReason: z.enum(BINDING_REASONS).nullable().default(null),
   // The last bid read: null before the first one finishes or while the key cannot be read.
   result: z.enum(["ok", "auth-failed", "unavailable"]).nullable(),
   // ready once the key was read, missing for an absent or malformed key, locked for a locked vault.

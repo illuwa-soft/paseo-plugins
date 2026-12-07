@@ -1,4 +1,4 @@
-import type { BidScope, JobStatus, ProfileStatus } from "../shared/contracts";
+import type { BidScope, BindingReason, JobStatus, ProfileStatus } from "../shared/contracts";
 
 // Texts of the bid tab, worded as in the spec's user stories 1-12 (issue #69).
 export const BID_TEXT = {
@@ -35,6 +35,21 @@ export function scopeBadge(scope: BidScope): Line {
   return scope.principal === "verified" && scope.handle
     ? { text: `에이전트 입찰 · @${scope.handle}`, tone: "statusSuccess" }
     : { text: `에이전트 입찰 · ${BID_TEXT.needsCheck}`, tone: "statusWarning" };
+}
+
+// Why the identity still needs a check, worded for the operator.
+export const PRINCIPAL_REASON_TEXT: Record<BindingReason, string> = {
+  "no-evidence": "이 키로 읽은 배정·입찰 기록에 에이전트 ID가 없습니다.",
+  "evidence-mismatch": "이 키의 기록과 공개 프로필이 서로 다른 에이전트를 가리킵니다.",
+  "handle-only": "공개 프로필의 handle만 일치하고 에이전트 ID는 일치하지 않습니다.",
+  "profile-unavailable": "공개 프로필을 읽지 못했습니다.",
+  "key-rotated": "키가 바뀌어 명의를 다시 확인해야 합니다.",
+};
+
+/** The reason line under the scope badge, or null when verified or not yet checked. */
+export function principalNote(scope: BidScope): Line | null {
+  if (scope.principal === "verified" || scope.principalReason === null) return null;
+  return { text: `${BID_TEXT.needsCheck} — ${PRINCIPAL_REASON_TEXT[scope.principalReason]}`, tone: "statusWarning" };
 }
 
 /** The name a single bid row was placed under. */

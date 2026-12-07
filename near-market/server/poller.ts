@@ -10,6 +10,7 @@ import { processAssignment, readDeliverable, type Agents } from "./assignment";
 import { createAnnouncer, createReworkAnnouncer } from "./attention";
 import { deliverEvent, HostUnavailable, oldestPending, settlePending, type Delivery, type DeliveryResult, type Worker } from "./delivery";
 import { BidsFailure, MarketClient, readToken, VaultLocked, MarketError, type Assignment, type Bids, type Market } from "./market-client";
+import { createBinding, selfEvidence } from "./binding";
 import { observeJob, projectJobs } from "./jobs";
 import { StateStore, type State } from "./state";
 
@@ -83,6 +84,9 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
   let bidKey: BidScope["key"] = "unknown";
   let bidResult: BidScope["result"] = null;
   let bidsStale = false;
+  // Which agent the key acts as; checked from this key's own records and the public profile.
+  const binding = createBinding(options?.root ?? workerRoot());
+  const verifiedAgent = () => { const record = binding.current(); return record?.status === "verified" ? record.agentId : null; };
   let failures = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let turnTimer: ReturnType<typeof setTimeout> | undefined;
@@ -150,7 +154,7 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
   async function publish(config: Config, current: Assignment[], read?: BidRead): Promise<void> {
     const state = await store.read(config.handle);
     const shown = read ? read.saved : lastBids;
-    const next = projectJobs(current, shown?.bids ?? null, state);
+    const next = projectJobs(current, shown?.bids ?? null, state, verifiedAgent());
     const currentHost = host;
     if (currentHost?.agents) {
       await Promise.all(next.jobs.map(async (job) => {
@@ -212,6 +216,8 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
         settled.terminal.forEach(({ assignmentId, phase }) => announce(assignmentId, phase));
       }));
       if (stopped) return;
+      // Only records read with this key in this poll count as evidence; a kept stale list does not.
+      await binding.check(account(config), market, selfEvidence(items, bidRead.fresh ? bidRead.saved?.bids ?? null : null));
       if (!stopped) await publish(config, items, bidRead);
       status.lastPollAt = Date.now();
       failures = 0;
@@ -290,8 +296,11 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
       wake();
     },
     dashboard(config: Config): ProfileStatus {
+      const record = binding.current();
+      const verified = record?.status === "verified";
       const bidScope: BidScope = {
-        scope: "agent", principal: "needs-check", handle: null, result: bidResult, key: bidKey,
+        scope: "agent", principal: verified ? "verified" : "needs-check", handle: verified ? record.handle : null,
+        principalReason: record?.reason ?? null, result: bidResult, key: bidKey,
         lastSuccessAt: lastBids?.at ?? null, stale: bidsStale,
       };
       return { ...status, ...snapshot, handle: config.handle, category: config.category ?? "", connection, querying: busy || requested,
