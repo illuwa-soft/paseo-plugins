@@ -10,7 +10,7 @@ import { budgetLine, researchView, type ResearchView } from "./research-view";
 type Colors = PluginSurfaceProps["theme"]["colors"];
 
 /**
- * The "조사 맡기기" button of one candidate row. It asks the server to build the job's bundle and
+ * The research hand-off button of one candidate row. It asks the server to build the job's bundle and
  * start research; the server refuses unless the executor enforces every safeguard. It never bids.
  */
 export function ResearchAction({ handle, jobId, colors, openAgent }: { handle: string; jobId: string; colors: Colors; openAgent?: ((agentId: string) => void) | undefined }) {
