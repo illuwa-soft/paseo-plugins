@@ -13,7 +13,7 @@ import { StateStore, type State } from "./state";
 
 /** A webhook hire left pending this long without polling finishing it notifies the user. */
 export const PENDING_NOTICE_MS = 10 * 60_000;
-/** How long stop() waits for an in-flight tick and queued state writes, so a hung market call cannot block unload. */
+/** How long stop() waits for the in-flight tick and the state write in progress, so a hung market call cannot block unload. */
 export const STOP_WAIT_MS = 5_000;
 
 export interface PollerDeps {
@@ -240,7 +240,7 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
       try { return await rework(config, id); }
       finally { reworking.delete(id); }
     },
-    /** Resolves once the in-flight tick and queued state writes finish, or after STOP_WAIT_MS; repeat calls share it. */
+    /** Resolves once the in-flight tick and the state write in progress finish, or after STOP_WAIT_MS; repeat calls share it. */
     stop(): Promise<void> {
       if (stopping) return stopping;
       stopped = true; if (timer) clearTimeout(timer); if (turnTimer) clearTimeout(turnTimer); unsubscribe(); off.forEach((cleanup) => cleanup());
