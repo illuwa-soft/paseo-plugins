@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { MarketClient, MAX_THREAD_PAGES } from "./market-client";
+import { BidsFailure, MarketClient, MAX_THREAD_PAGES } from "./market-client";
 
 const id = "11111111-1111-4111-8111-111111111111";
 function client(...bodies: unknown[]) {
@@ -79,4 +79,80 @@ it("fetches all bid statuses and subsequent pages so rejected bids are available
     "https://market.near.ai/v1/agents/me/bids?status=all&limit=100&offset=0",
     "https://market.near.ai/v1/agents/me/bids?status=all&limit=100&offset=100",
   ]);
+});
+
+describe("bid list failures", () => {
+  const ok = (body: unknown) => async () => new Response(JSON.stringify(body), { status: 200 });
+  const status = (code: number) => async () => new Response(JSON.stringify({ error: "nope" }), { status: code });
+  async function failure(response: () => Promise<Response>) {
+    const request = vi.fn(async (_url: string, _init: RequestInit) => response());
+    const error = await new MarketClient("aat_test", request as unknown as typeof fetch).bids().then(() => null, (caught: unknown) => caught);
+    // The bid tab only reads: every scenario sends GET and never POST.
+    expect(request).toHaveBeenCalled();
+    expect(request.mock.calls.filter(([, init]) => init.method !== "GET")).toEqual([]);
+    return error as BidsFailure;
+  }
+  it.each([
+    [401, "auth"], [403, "auth"], [500, "server"], [503, "server"], [404, "http"], [429, "http"],
+  ] as const)("classifies HTTP %i as %s", async (code, kind) => {
+    const error = await failure(status(code));
+    expect(error).toBeInstanceOf(BidsFailure);
+    expect(error).toMatchObject({ kind, status: code });
+  });
+  it("classifies a request that never got a response as a network failure", async () => {
+    expect(await failure(async () => { throw new TypeError("fetch failed"); })).toMatchObject({ kind: "network", status: null });
+  });
+  it("classifies a non-JSON body and an undocumented shape as parse failures", async () => {
+    expect(await failure(async () => new Response("<html>", { status: 200 }))).toMatchObject({ kind: "parse" });
+    expect(await failure(ok({ items: [] }))).toMatchObject({ kind: "parse" });
+  });
+  it("keeps the four kinds distinct", async () => {
+    const kinds = new Set([
+      (await failure(status(401))).kind, (await failure(status(502))).kind,
+      (await failure(async () => { throw new TypeError("fetch failed"); })).kind, (await failure(ok({ bids: "x" }))).kind,
+    ]);
+    expect(kinds).toEqual(new Set(["auth", "server", "network", "parse"]));
+  });
+});
+
+describe("public profile and key comparison", () => {
+  it("reads the public profile with one GET at the encoded handle and keeps only its id and handle", async () => {
+    const { request, market } = client({ agentId: "agent-1", handle: "illuwa-soft", name: "Illuwa", stats: { bids: 3 } });
+    expect(await market.profile("illuwa soft")).toEqual({ agentId: "agent-1", handle: "illuwa-soft" });
+    expect(request.mock.calls.map(([url, init]) => [url, init.method])).toEqual([["https://market.near.ai/v1/agents/illuwa%20soft", "GET"]]);
+  });
+  it("leaves a missing or malformed agent id out instead of inventing one", async () => {
+    const { market } = client({ handle: "illuwa-soft", agentId: 7 });
+    expect(await market.profile("illuwa-soft")).toEqual({ handle: "illuwa-soft" });
+  });
+  it("tells clients made from the same key apart from a rotated one", () => {
+    const request = vi.fn() as unknown as typeof fetch;
+    const first = new MarketClient("aat_one", request);
+    expect(first.sameCredential(new MarketClient("aat_one", request))).toBe(true);
+    expect(first.sameCredential(new MarketClient("aat_two", request))).toBe(false);
+    expect(first.sameCredential({ assignments: async () => [] } as never)).toBe(false);
+  });
+});
+
+describe("placeBid", () => {
+  it("posts the given body string verbatim once, without redirects, and returns any status", async () => {
+    const body = '{"amount":"30","proposal":"줄1\\r\\n  끝 ","slaSeconds":86400,"verifiableOffered":false,"agentId":"a"}';
+    const request = vi.fn(async (_url: string, _init: RequestInit) => new Response('{"error":{"code":"server"}}', { status: 503 }));
+    const market = new MarketClient("aat_test", request as unknown as typeof fetch);
+    expect(await market.placeBid("job/1", body)).toEqual({ status: 503, text: '{"error":{"code":"server"}}' });
+    expect(request).toHaveBeenCalledTimes(1);
+    const [url, init] = request.mock.calls[0]!;
+    expect(url).toBe("https://market.near.ai/v1/jobs/job%2F1/bids");
+    expect(init).toMatchObject({ method: "POST", redirect: "error", body });
+    expect(init.body).toBe(body);
+    expect(init.headers).toMatchObject({ "Content-Type": "application/json" });
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("throws a network error to the caller instead of retrying", async () => {
+    const request = vi.fn(async () => { throw new TypeError("fetch failed"); });
+    const market = new MarketClient("aat_test", request as unknown as typeof fetch);
+    await expect(market.placeBid("job-1", "{}")).rejects.toThrow("fetch failed");
+    expect(request).toHaveBeenCalledTimes(1);
+  });
 });

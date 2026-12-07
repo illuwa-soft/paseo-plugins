@@ -35,3 +35,19 @@ it("preserves the awarded bid alongside its assignment and uses only a known job
 it("keeps open bid counts unknown for incomplete responses", () => {
   expect(projectJobs([], { bids: [], total: 1 }, state).openBids).toBeNull();
 });
+it("marks bid rows as agent bids whose identity still needs checking", () => {
+  const rows = projectJobs([], { bids: [{ bidId: "b", jobId: "j", status: "pending", bidderAgentId: "agent-1" }, { bidId: "c", jobId: "k", status: "pending" }], total: 2 }, state).bids;
+  expect(rows.map(({ id, principal }) => [id, principal])).toEqual([["b", "agent-unverified"], ["c", "unknown"]]);
+});
+it("leaves the bid count unknown, not zero, before any bid read succeeded", () => {
+  expect(projectJobs([], null, state)).toEqual({ jobs: [], bids: [], openBids: null });
+});
+it("marks only rows placed by the verified agent as agent-verified", () => {
+  const bids: Bids = { bids: [
+    { bidId: "b", jobId: "j", status: "pending", bidderAgentId: "agent-1" },
+    { bidId: "c", jobId: "k", status: "pending", bidderAgentId: "agent-2" },
+    { bidId: "d", jobId: "l", status: "pending" },
+  ], total: 3 };
+  const rows = projectJobs([], bids, state, "agent-1").bids;
+  expect(Object.fromEntries(rows.map(({ id, principal }) => [id, principal]))).toEqual({ b: "agent-verified", c: "agent-unverified", d: "unknown" });
+});

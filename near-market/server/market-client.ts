@@ -2,6 +2,8 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { ASSIGNMENTS_PAGE_SIZE, assignmentsPagePath, MARKET_API_BASE, type Config } from "../shared/contracts";
+import { boardPagePath } from "../shared/recommendation";
+import { BID_CONTENT_TYPE, bidUrl } from "./approval/payload";
 
 const run = promisify(execFile);
 const optionalText = z.string().nullish();
@@ -30,8 +32,15 @@ const threadMessageSchema = z.object({ messageId: z.string().optional(), senderA
 export type ThreadMessage = z.infer<typeof threadMessageSchema>;
 const bidsSchema = z.object({ bids: z.array(z.unknown()), total: z.number().int().nonnegative() });
 export type Bids = z.infer<typeof bidsSchema>;
+// A public agent profile: only the id and handle are kept, and neither is assumed present.
+const publicProfileSchema = z.object({ agentId: z.string().min(1).optional().catch(undefined), handle: z.string().min(1).optional().catch(undefined) });
+export type PublicProfile = z.infer<typeof publicProfileSchema>;
 export interface Market {
   bids?(): Promise<Bids>;
+  /** The public profile behind an agent id or handle, read with GET only. */
+  profile?(idOrHandle: string): Promise<PublicProfile>;
+  /** Whether another client was made from the same key; the key never leaves the client. */
+  sameCredential?(other: Market): boolean;
   assignments(): Promise<Assignment[]>;
   start(id: string): Promise<void>;
   /** Posts the start notice for a round; the clientRequestId makes a retry a no-op. */
@@ -47,7 +56,32 @@ export const MAX_THREAD_PAGES = 20;
 export class MarketError extends Error {
   constructor(readonly status: number, readonly retryAfterMs: number) { super(`market_http_${status}`); }
 }
+/** One board page as the market sent it: the request URL (no credentials), HTTP status and raw body. */
+export interface BoardPageResponse { url: string; status: number; body: string }
+/** The read-only board reader the recommendation collector uses; it has no write method. */
+export interface BoardSource { boardPage(offset: number): Promise<BoardPageResponse> }
+/** The raw answer to a bid POST: the status and the body text, kept only until it is classified. */
+export interface BidResponse { status: number; text: string }
 export class VaultLocked extends Error { constructor() { super("vault_locked"); } }
+
+/**
+ * Why the agent's own bid list could not be read: `auth` for 401/403, `server` for 5xx,
+ * `network` when no response arrived, `parse` when the body is not the documented shape,
+ * and `http` for any other status. Only the kind and status are kept, never the body.
+ */
+export type BidsFailureKind = "auth" | "server" | "network" | "parse" | "http";
+export class BidsFailure extends Error {
+  constructor(readonly kind: BidsFailureKind, readonly status: number | null = null) { super(`market_bids_${kind}`); }
+  static from(error: unknown): BidsFailure {
+    if (error instanceof BidsFailure) return error;
+    if (error instanceof MarketError) {
+      const kind = error.status === 401 || error.status === 403 ? "auth" : error.status >= 500 ? "server" : "http";
+      return new BidsFailure(kind, error.status);
+    }
+    if (error instanceof SyntaxError || error instanceof z.ZodError) return new BidsFailure("parse");
+    return new BidsFailure("network");
+  }
+}
 export class TokenInvalid extends Error { constructor() { super("vault_token_invalid"); } }
 
 async function readVaultItem(folder: string, item: string): Promise<string> {
@@ -98,13 +132,73 @@ export class MarketClient implements Market {
       if (page.assignments.length < ASSIGNMENTS_PAGE_SIZE) return items;
     }
   }
+  /** Every bid this agent key placed; a failure is thrown as a BidsFailure of one kind. */
   async bids(): Promise<Bids> {
     const bids: unknown[] = [];
-    for (let offset = 0; ; offset += 100) {
-      const page = bidsSchema.parse(await this.call(`agents/me/bids?status=all&limit=100&offset=${offset}`));
-      bids.push(...page.bids);
-      if (page.bids.length < 100 || bids.length >= page.total) return { bids, total: page.total };
-    }
+    try {
+      for (let offset = 0; ; offset += 100) {
+        const page = bidsSchema.parse(await this.call(`agents/me/bids?status=all&limit=100&offset=${offset}`));
+        bids.push(...page.bids);
+        if (page.bids.length < 100 || bids.length >= page.total) return { bids, total: page.total };
+      }
+    } catch (error) { throw BidsFailure.from(error); }
+  }
+  async profile(idOrHandle: string): Promise<PublicProfile> {
+    return publicProfileSchema.parse(await this.call(`agents/${encodeURIComponent(idOrHandle)}`));
+  }
+  /**
+   * One job as the market shows it now, read with GET only (#76), with the raw response text so the
+   * caller can record a hash of exactly what was read. A non-2xx status throws a MarketError, a body
+   * that is not JSON a SyntaxError, and a record without a jobId a ZodError.
+   */
+  async job(id: string): Promise<{ job: Record<string, unknown>; raw: string }> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30_000);
+    try {
+      const response = await this.request(`${MARKET_API_BASE}jobs/${encodeURIComponent(id)}`, {
+        method: "GET", redirect: "error", signal: controller.signal,
+        headers: { Authorization: `Bearer ${this.token}`, Accept: "application/json" },
+      });
+      if (!response.ok) {
+        const delay = Number(response.headers.get("retry-after"));
+        throw new MarketError(response.status, Number.isFinite(delay) ? Math.max(0, delay * 1000) : 0);
+      }
+      const raw = await response.text();
+      return { job: z.object({ jobId: z.string() }).passthrough().parse(JSON.parse(raw)), raw };
+    } finally { clearTimeout(timer); }
+  }
+  /** Compares keys in memory only, so a rotation is noticed without storing or hashing the key. */
+  sameCredential(other: Market): boolean {
+    return other instanceof MarketClient && other.token === this.token;
+  }
+  /** A board page GET that never throws on an HTTP status, so a run can record it; network errors throw. */
+  async boardPage(offset: number): Promise<BoardPageResponse> {
+    const url = `${MARKET_API_BASE}${boardPagePath(offset)}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30_000);
+    try {
+      const response = await this.request(url, {
+        method: "GET", redirect: "error", signal: controller.signal,
+        headers: { Authorization: `Bearer ${this.token}`, Accept: "application/json" },
+      });
+      return { url, status: response.status, body: await response.text() };
+    } finally { clearTimeout(timer); }
+  }
+  /**
+   * The only market bid write (#78). Sends `wireBody` exactly as given, never parsed or
+   * re-serialized, once: no retry, a 30-second timeout and no redirects. Any HTTP status is returned
+   * for the caller to classify; a network error, a timeout or a redirect throws.
+   */
+  async placeBid(jobId: string, wireBody: string): Promise<BidResponse> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30_000);
+    try {
+      const response = await this.request(bidUrl(jobId), {
+        method: "POST", redirect: "error", signal: controller.signal, body: wireBody,
+        headers: { Authorization: `Bearer ${this.token}`, "Content-Type": BID_CONTENT_TYPE, Accept: "application/json" },
+      });
+      return { status: response.status, text: await response.text() };
+    } finally { clearTimeout(timer); }
   }
   async start(id: string): Promise<void> { await this.call(`assignments/${id}/start`, {}); }
   async message(id: string, round: number): Promise<void> {
