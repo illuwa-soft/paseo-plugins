@@ -4,7 +4,8 @@ import { job } from "../fixtures/fake-market";
 import { sha256 } from "./canonical";
 import type { BoardRun } from "./collect";
 import type { CostLine, EconomicsSnapshot } from "../../shared/economics";
-import { evaluate, type EngineJobInputs, type OperatorInputs, type SemanticJudgment } from "./engine";
+import { evaluate, type EngineJobInputs, type OperatorInputs, type SemanticJudgment, type Workload } from "./engine";
+import { workloadOf, type WorkloadSource } from "./workload";
 
 function run(jobs: Record<string, unknown>[], finishedAt = "2026-12-07T00:00:00.000Z"): BoardRun {
   const body = JSON.stringify({ jobs });
@@ -145,8 +146,11 @@ describe("#65 hypothetical cases with operator inputs (#73)", () => {
     },
   };
   const weak: SemanticJudgment = { gateId: "followup", choice: "weak", source: "manual", confidence: null, reason: "향후 우선 고려 문구", evidenceHash: "e-f", at: "2026-12-06T00:00:00Z" };
-  const input = () => ({
-    run: run(jobs), evaluatedAt: "2026-12-07T00:00:00.000Z", criteria: null, inputs, economics, policy: RECOMMENDATION_POLICY,
+  // The agent's bid and assignment list read completely, with nothing pending.
+  const none: Workload = { complete: true, reason: null, items: [] };
+  const input = (workload: Workload = none, extraJobs: OperatorInputs["jobs"] = {}) => ({
+    run: run(jobs), evaluatedAt: "2026-12-07T00:00:00.000Z", criteria: null, inputs: { ...inputs, jobs: { ...inputs.jobs, ...extraJobs } }, economics, workload,
+    policy: RECOMMENDATION_POLICY,
     judgments: Object.fromEntries(Object.values(ids).map((index) => [idOf(index), judged(idOf(index), index === ids.lowFollowup ? [weak] : [])])),
   });
   const result = evaluate(input());
@@ -164,7 +168,7 @@ describe("#65 hypothetical cases with operator inputs (#73)", () => {
     expect(row(ids.normal)).toMatchObject({ A: "50", amountSource: "proposed", costLow: "15", costBase: "18", costHigh: "25",
       netLow: "22.5", netBase: "29.5", netHigh: "32.5", competition: "low", lane: "one_off", rank: 1 });
     expect(row(ids.normal)?.gateResults.every(({ status }) => status === "pass")).toBe(true);
-    expect(gateOf(row(ids.normal), "schedule_capacity")?.reason).toContain("약정 2시간 + 이 후보 3.4시간 = 5.4시간, 가용 8시간");
+    expect(gateOf(row(ids.normal), "schedule_capacity")?.reason).toContain("Myself 약정 2시간 + 에이전트 입찰·배정 0시간 + 이 후보 3.4시간 = 5.4시간, 가용 8시간");
   });
   it("unconfirmed eligibility holds without a rank", () => {
     expect(gateOf(row(ids.eligibility), "eligibility")).toMatchObject({ status: "hold", reason: "자격 미확인: verified 배지 요구, 수행 주체 증거 없음" });
@@ -185,8 +189,8 @@ describe("#65 hypothetical cases with operator inputs (#73)", () => {
   });
   it("concurrent wins over capacity hold as capacity_hold", () => {
     expect(gateOf(row(ids.capacity), "schedule_capacity")).toMatchObject({ status: "hold",
-      reason: "capacity_hold: 동시 선정 시 약정 2시간 + 이 후보 7시간 = 9시간, 가용 8시간 초과(입찰 자동 철회 없음)" });
-    expect(row(ids.capacity)?.capacityScenario).toBe("동시 선정 시 약정 2시간 + 이 후보 7시간 = 9시간, 가용 8시간");
+      reason: "capacity_hold: 동시 선정 시 Myself 약정 2시간 + 에이전트 입찰·배정 0시간 + 이 후보 7시간 = 9시간, 가용 8시간 초과(입찰 자동 철회 없음)" });
+    expect(row(ids.capacity)?.capacityScenario).toBe("동시 선정 시 Myself 약정 2시간 + 에이전트 입찰·배정 0시간 + 이 후보 7시간 = 9시간, 가용 8시간");
   });
   it("a missing amount holds and the budget is not copied into A", () => {
     expect([row(ids.amount)?.A, row(ids.amount)?.amountSource, row(ids.amount)?.netLow]).toEqual([null, null, null]);
@@ -199,8 +203,7 @@ describe("#65 hypothetical cases with operator inputs (#73)", () => {
   it("gives the same output hash for the same inputs and another one after an input changes", () => {
     const again = evaluate(structuredClone(input()));
     expect([again.outputHash, again.inputHash, again.inputsRevision]).toEqual([result.outputHash, result.inputHash, 3]);
-    const changed = input();
-    changed.inputs = { ...inputs, jobs: { ...inputs.jobs, [idOf(ids.normal)]: common({ amount: "51" }) } };
+    const changed = input(none, { [idOf(ids.normal)]: common({ amount: "51" }) });
     expect(evaluate(changed).outputHash).not.toBe(result.outputHash);
   });
   it("holds capacity while the Myself list is not confirmed complete", () => {
@@ -208,6 +211,86 @@ describe("#65 hypothetical cases with operator inputs (#73)", () => {
     const normal = unconfirmed.candidates.public.find(({ jobId }) => jobId === idOf(ids.normal));
     expect(gateOf(normal, "schedule_capacity")).toMatchObject({ status: "hold", reason: expect.stringContaining("capacityComplete=false") });
     expect([normal?.outcome, normal?.rank, normal?.netLow]).toEqual(["hold", null, "22.5"]);
+  });
+
+  // Agent-side load: a pending bid on job 900 and a confirmed assignment on job 901, both outside this run.
+  const delivery = (high: string) => common({ costs: [line("delivery", "time", "post_award", "1", "1", high)] });
+  const bid = { kind: "bid" as const, ref: "bid-900", jobId: "900" };
+  const assignment = { kind: "assignment" as const, ref: "asg-901", jobId: "901" };
+  const normalWith = (workload: Workload, extraJobs: OperatorInputs["jobs"] = {}) =>
+    evaluate(input(workload, extraJobs)).candidates.public.find(({ jobId }) => jobId === idOf(ids.normal));
+
+  it("adds pending agent bids and confirmed assignments to the concurrent-win scenario and holds over capacity", () => {
+    const within = normalWith({ complete: true, reason: null, items: [bid, assignment] }, { "900": delivery("1"), "901": delivery("1.5") });
+    expect(within).toMatchObject({ outcome: "pass", rank: 1,
+      capacityScenario: "동시 선정 시 Myself 약정 2시간 + 에이전트 입찰·배정 2.5시간 + 이 후보 3.4시간 = 7.9시간, 가용 8시간 · 컨테이너 2/10" });
+    const over = normalWith({ complete: true, reason: null, items: [bid, assignment] }, { "900": delivery("1"), "901": delivery("2") });
+    expect(gateOf(over, "schedule_capacity")).toMatchObject({ status: "hold",
+      reason: "capacity_hold: 동시 선정 시 Myself 약정 2시간 + 에이전트 입찰·배정 3시간 + 이 후보 3.4시간 = 8.4시간, 가용 8시간 초과(입찰 자동 철회 없음)" });
+    expect([over?.outcome, over?.rank]).toEqual(["hold", null]);
+  });
+  it("counts the agent's containers against the limit too", () => {
+    const boxes = common({ costs: [line("delivery", "time", "post_award", "1", "1", "1"), line("containers", "container", "post_award", "9", "9", "9", "box")] });
+    expect(gateOf(normalWith({ complete: true, reason: null, items: [bid] }, { "900": boxes }), "schedule_capacity"))
+      .toMatchObject({ status: "hold", reason: expect.stringContaining("컨테이너 11/10 초과") });
+  });
+  it("holds when a pending bid has no post-award time estimate", () => {
+    expect(gateOf(normalWith({ complete: true, reason: null, items: [bid] }), "schedule_capacity"))
+      .toMatchObject({ status: "hold", reason: "용량 확인 필요: 에이전트 입찰 900 작업 시간 미확인" });
+    expect(gateOf(normalWith({ complete: true, reason: null, items: [assignment] }, { "901": common({ costs: [line("delivery", "time", "post_award", "1", "1", null)] }) }), "schedule_capacity"))
+      .toMatchObject({ status: "hold", reason: "용량 확인 필요: 에이전트 배정 901 작업 시간 미확인" });
+  });
+  it("does not count the candidate's own pending bid twice", () => {
+    const own = normalWith({ complete: true, reason: null, items: [{ kind: "bid", ref: "bid-own", jobId: idOf(ids.normal) }] });
+    expect([own?.outcome, own?.rank, own?.capacityScenario]).toEqual(["pass", 1,
+      "동시 선정 시 Myself 약정 2시간 + 에이전트 입찰·배정 0시간 + 이 후보 3.4시간 = 5.4시간, 가용 8시간 · 컨테이너 2/10"]);
+  });
+  it("holds every capacity gate when the agent list is stale, unverified, failed or missing", () => {
+    for (const workload of [{ complete: false, reason: "입찰 목록이 최신이 아님(stale)", items: [] }, null] as (Workload | null)[]) {
+      const held = normalWith(workload as Workload);
+      expect(gateOf(held, "schedule_capacity")).toMatchObject({ status: "hold", reason: expect.stringContaining("(capacityComplete=false)") });
+      expect(held?.rank).toBeNull();
+    }
+    expect(gateOf(normalWith({ complete: false, reason: "입찰 목록이 최신이 아님(stale)", items: [] }), "schedule_capacity")?.reason)
+      .toBe("용량 확인 필요: 입찰 목록이 최신이 아님(stale)(capacityComplete=false), 일반 마감 없음은 마감 없음이 아님");
+  });
+  it("keeps the eight case results and ranks with an empty agent list", () => {
+    const table = Object.entries(ids).map(([name, index]) => [name, row(index)?.outcome, row(index)?.rank]);
+    expect(table.filter(([, outcome]) => outcome === "pass")).toEqual([["normal", "pass", 1], ["competition", "pass", 2]]);
+  });
+});
+
+describe("agent workload from the poller's last read", () => {
+  const scope = (patch: Partial<WorkloadSource["bidScope"]> = {}): WorkloadSource["bidScope"] =>
+    ({ scope: "agent", principal: "verified", handle: "illuwa-soft", principalReason: null, result: "ok", key: "ready", lastSuccessAt: 1, stale: false, ...patch });
+  const status = (patch: Partial<{ id: string; jobId: string | null; assignmentId: string | null; state: string; group: "action" | "progress" | "finished" }>) => ({
+    id: "x", jobId: null, assignmentId: null, title: "", amount: null, bid: null, result: null, state: "pending", group: "progress" as const, round: null, changes: 0,
+    testRun: false, autoAcceptAt: null, agentId: null, workspaceId: null, canRework: false, history: [], ...patch,
+  });
+  const source = (patch: Partial<WorkloadSource> = {}): WorkloadSource => ({
+    connection: "connected", lastPollAt: 1, openBids: 1, bidScope: scope(),
+    bids: [status({ id: "b1", jobId: "900", state: "pending" }), status({ id: "b2", jobId: "902", state: "rejected", group: "finished" })],
+    jobs: [status({ id: "901", jobId: "901", assignmentId: "a1", state: "in_progress" }), status({ id: "903", jobId: "903", assignmentId: "a3", state: "accepted", group: "finished" })],
+    ...patch,
+  });
+  it("takes pending bids and unfinished assignments", () => {
+    expect(workloadOf(source())).toEqual({ complete: true, reason: null, items: [
+      { kind: "bid", ref: "b1", jobId: "900" }, { kind: "assignment", ref: "a1", jobId: "901" },
+    ] });
+  });
+  it("marks the list incomplete when it cannot be trusted as the whole list", () => {
+    const reason = (value: WorkloadSource | null) => workloadOf(value);
+    expect(reason(null)).toEqual({ complete: false, reason: "에이전트 입찰·배정 조회 없음", items: [] });
+    expect([
+      reason(source({ bidScope: scope({ stale: true }) })).reason,
+      reason(source({ bidScope: scope({ principal: "needs-check", handle: null, principalReason: "no-evidence" }) })).reason,
+      reason(source({ bidScope: scope({ result: "auth-failed" }) })).reason,
+      reason(source({ bidScope: scope({ result: "unavailable" }) })).reason,
+      reason(source({ bidScope: scope({ key: "locked" }) })).reason,
+      reason(source({ openBids: null })).reason,
+      reason(source({ connection: "poll-failed" })).reason,
+    ]).toEqual(["입찰 목록이 최신이 아님(stale)", "에이전트 명의 미검증", "입찰 목록 조회 401/403", "입찰 목록 조회 실패", "에이전트 키를 읽지 못함",
+      "입찰 목록 불완전(상태 불명 또는 일부만 수신)", "확정 배정 조회 실패"]);
   });
 });
 
@@ -222,6 +305,7 @@ describe("ranking order", () => {
     const idOf = (index: number) => String(job(index).jobId);
     const result = evaluate({
       run: run(jobs), evaluatedAt: "2026-12-07T00:00:00.000Z", criteria: null, economics, policy: RECOMMENDATION_POLICY,
+      workload: { complete: true, reason: null, items: [] },
       inputs: { revision: "1", myself: { commitments: [], complete: true, confirmedAt: "2026-12-06T00:00:00Z" },
         jobs: Object.fromEntries(entries.map((entry) => [idOf(entry.index), { amount: entry.amount, amountSource: "proposed" as const, costs: costs(...entry.cost), competition: null,
           buyerHistory: entry.buyer ? { completed: 3, paid: 3, openDisputes: 0, source: "구매자 내역", checkedAt: "2026-12-06T00:00:00Z" } : null }])) },
@@ -255,6 +339,18 @@ describe("ranking order", () => {
       ["301", "실수령·구매 이력·경쟁 동률, 후속 강도 순"],
       ["304", "모든 기준 동률, jobId 오름차순"],
     ]);
+  });
+  it("holds a passing row with no lane judgment instead of ranking it", () => {
+    const evaluation = evaluate({
+      run: run([job(501)]), evaluatedAt: "2026-12-07T00:00:00.000Z", criteria: null, economics, policy: RECOMMENDATION_POLICY,
+      workload: { complete: true, reason: null, items: [] },
+      inputs: { revision: "1", myself: { commitments: [], complete: true, confirmedAt: "t" },
+        jobs: { [String(job(501).jobId)]: { amount: "10", amountSource: "proposed", costs: costs("1", "1", "1"), competition: null, buyerHistory: null } } },
+      judgments: { [String(job(501).jobId)]: confirmed(String(job(501).jobId)) },
+    });
+    const [only] = evaluation.candidates.public;
+    expect([only?.outcome, only?.rank, only?.lane, only?.netLow]).toEqual(["hold", null, null, "7.5"]);
+    expect(gateOf(only, "economics")).toMatchObject({ status: "hold", next: ["lane 판정"], reason: expect.stringContaining("lane 미분류:") });
   });
   it("lets a weak follow-up never outrank a higher net payout", () => {
     expect(ranked([

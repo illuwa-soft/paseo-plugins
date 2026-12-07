@@ -4,7 +4,7 @@ import { RECOMMENDATION_POLICY, type Evaluation, type ProfileRecommendations, ty
 import { MarketClient, readToken, VaultLocked, type BoardSource } from "../market-client";
 import { canonical, sha256 } from "./canonical";
 import { collectBoard, runJobs, type BoardRun } from "./collect";
-import { evaluate } from "./engine";
+import { evaluate, type Workload } from "./engine";
 import { InputStore, type SaveResult } from "./inputs";
 import { recommendationRoot, RunStore, type StoredRun } from "./store";
 
@@ -21,6 +21,11 @@ export interface RecommendationDeps {
   now(): Date;
   /** The rate and capacity settings document; a run stores a snapshot of it. Absent means none. */
   economics?: { read(): Promise<{ status: string; values?: Economics }> };
+  /**
+   * The agent's pending bids and confirmed assignments as the assignment poller last read them.
+   * Absent or failing, every capacity gate holds.
+   */
+  workload?(handle: string): Promise<Workload | null>;
 }
 
 /** The settings values as a run snapshot with their hash, or null when the document is not ready. */
@@ -125,14 +130,15 @@ export function startRecommendations(settings: RecommendationSettings, deps: Rec
     const root = deps.root(profile.config.handle);
     const run = await new RunStore(root).latest().catch(() => null);
     const inputs = await new InputStore(root).latest().catch(() => null);
+    const workload = await deps.workload?.(profile.config.handle).catch(() => null) ?? null;
     let evaluation: Evaluation | null = null;
     if (run) {
       // Deadlines are judged at read time, to the minute, so a cached evaluation never outlives a passed deadline by more.
       const evaluatedAt = new Date(Math.floor(deps.now().getTime() / 60_000) * 60_000).toISOString();
-      const key = `${run.runId}:${run.contentHash}:${evaluatedAt}:${inputs?.revision ?? 0}`;
+      const key = `${run.runId}:${run.contentHash}:${evaluatedAt}:${inputs?.revision ?? 0}:${sha256(canonical(workload))}`;
       if (profile.cache?.key !== key) {
         // The criteria snapshot arrives in a later ticket; judgments come from the stored operator inputs.
-        profile.cache = { key, evaluation: evaluate({ run, evaluatedAt, criteria: run.criteria, economics: run.economics ?? null, ...engineInputs(inputs), policy: RECOMMENDATION_POLICY }) };
+        profile.cache = { key, evaluation: evaluate({ run, evaluatedAt, criteria: run.criteria, economics: run.economics ?? null, workload, ...engineInputs(inputs), policy: RECOMMENDATION_POLICY }) };
       }
       evaluation = profile.cache.evaluation;
     }

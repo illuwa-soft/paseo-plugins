@@ -37,7 +37,7 @@ async function scenario(config: Config, market: PollerDeps["market"], root?: str
   const server = { addHook: () => () => {}, notifications: { send: vi.fn(async () => {}) } } as unknown as PluginServerContext;
   const agents = { create: vi.fn(async () => "new-agent"), send: vi.fn(async () => {}), idle: vi.fn(async () => false) };
   const poller = startPoller(server, { market, agents: () => agents }, { root: home, settings });
-  cleanups.push(async () => { poller.stop(); if (!root) await rm(home, { recursive: true, force: true }); });
+  cleanups.push(async () => { await poller.stop(); if (!root) await rm(home, { recursive: true, force: true }); });
   return { home, poller, agents };
 }
 

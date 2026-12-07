@@ -8,6 +8,7 @@ import { startWebhook } from "./server/webhook";
 import { readRecommendations } from "./shared/recommendation";
 import { defaultDeps as recommendationDeps, startRecommendations } from "./server/recommend/service";
 import { economicsSettings, saveInputs } from "./shared/economics";
+import { workloadOf } from "./server/recommend/workload";
 
 export default function contribute(server: PluginServerContext) {
   const runtime = manageProfiles(server);
@@ -52,12 +53,19 @@ export default function contribute(server: PluginServerContext) {
     const selected = (await runtime.read(paseo)).find(({ config }) => config.handle === handle);
     return { workspaceId: selected ? await selected.worker.browserWorkspace() : null };
   });
-  const recommendations = startRecommendations(runtime.settings, { ...recommendationDeps, economics: server.registerSettings(economicsSettings) });
+  const recommendations = startRecommendations(runtime.settings, {
+    ...recommendationDeps, economics: server.registerSettings(economicsSettings),
+    // The poller's last read of this key's bids and assignments; the recommendation side makes no market call for it.
+    async workload(handle) {
+      const entry = (await runtime.read()).find(({ config }) => config.handle === handle);
+      return workloadOf(entry ? entry.worker.dashboard(entry.config) : null);
+    },
+  });
   server.handle(readRecommendations, (input) => recommendations.read(input));
   server.handle(saveInputs, (input) => recommendations.saveInputs(input));
   return async () => {
     recommendations.stop();
-    runtime.stop();
+    await runtime.stop();
     await webhook.stop();
   };
 }

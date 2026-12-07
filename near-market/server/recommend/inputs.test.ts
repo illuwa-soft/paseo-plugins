@@ -35,6 +35,8 @@ function deps(market: ReturnType<typeof fakeMarket>, economics = { current: econ
   return {
     board: async () => new MarketClient(TOKEN, market.request), root: recommendationRoot, now: () => new Date(tick ? (at += 1_000) : at),
     economics: { read: async () => ({ status: "ready", values: economics.current }) },
+    // The poller's view: one pending agent bid on a job outside the board, with its hours entered below.
+    workload: async () => ({ complete: true, reason: null, items: [{ kind: "bid", ref: "bid-900", jobId: "900" }] }),
   };
 }
 const confirmed = ["paid_work", "eligibility", "delivery_terms"].map((gateId) => ({ gateId, choice: "pass", source: "manual", confidence: null, reason: "운영자 확인", evidenceHash: "", at: "2026-12-06T00:00:00Z" }));
@@ -77,7 +79,12 @@ it("stores every save as a new revision, keeps earlier ones as they were, and ra
     expect(await service.saveInputs(edit("60"))).toEqual({ status: "conflict", revision: 1 });
     expect(await service.saveInputs(saveInputs.input.parse({ handle, baseRevision: 1, myself: { commitments: [{ id: "m1", hours: "2" }], complete: true } })))
       .toMatchObject({ status: "saved", revision: 2 });
-    expect(await readdir(join(root, "inputs"))).toEqual(["rev-000001.json", "rev-000002.json"]);
+    // Before the agent bid's own hours are entered, the capacity gate holds on it.
+    const [unknownBid] = (await service.read()).profiles[0]?.evaluation?.candidates.public ?? [];
+    expect(unknownBid?.gateResults.find(({ id }) => id === "schedule_capacity")?.reason).toBe("용량 확인 필요: 에이전트 입찰 900 작업 시간 미확인");
+    expect(await service.saveInputs(saveInputs.input.parse({ handle, baseRevision: 2, job: { jobId: "900", inputs: { amount: null, amountSource: null,
+      costs: [{ id: "delivery", kind: "time", phase: "post_award", low: "1", base: "1", high: "1" }] } } }))).toMatchObject({ status: "saved", revision: 3 });
+    expect(await readdir(join(root, "inputs"))).toEqual(["rev-000001.json", "rev-000002.json", "rev-000003.json"]);
     expect(await readFile(join(root, "inputs", "rev-000001.json"), "utf8")).toBe(first);
     const store = new InputStore(root);
     expect((await store.read(1)).myself).toBeNull();
@@ -86,9 +93,10 @@ it("stores every save as a new revision, keeps earlier ones as they were, and ra
     expect(latest?.jobs[String(job(1).jobId)]?.judgments.every(({ evidenceHash }) => /^[0-9a-f]{64}$/.test(evidenceHash))).toBe(true);
 
     const [profile] = (await service.read()).profiles;
-    expect(profile?.evaluation?.inputsRevision).toBe(2);
-    expect(profile?.inputs?.revision).toBe(2);
+    expect(profile?.evaluation?.inputsRevision).toBe(3);
+    expect(profile?.inputs?.revision).toBe(3);
     const [ranked] = profile?.evaluation?.candidates.public ?? [];
+    expect(ranked?.capacityScenario).toBe("동시 선정 시 Myself 약정 2시간 + 에이전트 입찰·배정 1시간 + 이 후보 3.4시간 = 6.4시간, 가용 8시간 · 컨테이너 2/10");
     expect(ranked).toMatchObject({ jobId: job(1).jobId, outcome: "pass", rank: 1, A: "50", netLow: "22.5", netBase: "29.5", netHigh: "32.5" });
     // Job 2 has no amount: it holds and its budget of 50 is not used as A.
     expect(profile?.evaluation?.candidates.public[1]).toMatchObject({ jobId: job(2).jobId, outcome: "hold", A: null, rank: null });

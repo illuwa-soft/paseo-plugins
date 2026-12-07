@@ -174,7 +174,14 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
     connection = "connected";
   }
 
-  async function tick(): Promise<void> {
+  // The tick in progress, so stop() can wait for its writes to land.
+  let running: Promise<void> = Promise.resolve();
+  function tick(): Promise<void> {
+    if (stopped || busy) return running;
+    running = runTick();
+    return running;
+  }
+  async function runTick(): Promise<void> {
     if (stopped || busy) return;
     busy = true;
     again = false;
@@ -319,7 +326,16 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
       try { return await rework(config, id); }
       finally { reworking.delete(id); }
     },
-    stop() { stopped = true; if (timer) clearTimeout(timer); if (turnTimer) clearTimeout(turnTimer); unsubscribe(); off.forEach((cleanup) => cleanup()); },
+    /** Stops the timers and hooks and resolves once a tick already running has finished its writes. */
+    async stop(): Promise<void> {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      if (turnTimer) clearTimeout(turnTimer);
+      unsubscribe();
+      off.forEach((cleanup) => cleanup());
+      await running;
+      await queue;
+    },
   };
 
   async function rework(config: Config, id: string): Promise<boolean> {

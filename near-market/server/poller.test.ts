@@ -32,7 +32,7 @@ it("notifies on entering model-unavailable after another error, without repeated
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ key: "model-unavailable" }));
     await vi.advanceTimersByTimeAsync(300_000);
     expect(send).toHaveBeenCalledOnce();
-  } finally { poller.stop(); }
+  } finally { await poller.stop(); }
 });
 
 it("refuses hire.created and change requests before the host connection exists, but records other deliveries under the same lock", async () => {
@@ -49,7 +49,7 @@ it("refuses hire.created and change requests before the host connection exists, 
     const state = JSON.parse(await readFile(join(home, "plugin-data", "near-market", "state.json"), "utf8"));
     expect(state.deliveries.map((entry: { id: string }) => entry.id)).toEqual(["d-2"]);
   } finally {
-    poller.stop();
+    await poller.stop();
     vi.unstubAllEnvs();
     await rm(home, { recursive: true, force: true });
   }
@@ -97,7 +97,7 @@ it("publishes a manual query as one snapshot and keeps the previous bids as stal
     expect(agents.create).not.toHaveBeenCalled();
     expect(market.assignments).toHaveBeenCalledTimes(3);
   } finally {
-    poller.stop();
+    await poller.stop();
     await rm(home, { recursive: true, force: true });
   }
 });
@@ -123,7 +123,7 @@ async function pollerScenario() {
   return {
     home, config, listeners, hooks, send, market, agents, poller, statePath, host, refresh,
     async state() { return JSON.parse(await readFile(statePath, "utf8")); },
-    async cleanup() { poller.stop(); vi.unstubAllEnvs(); await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }); },
+    async cleanup() { await poller.stop(); vi.unstubAllEnvs(); await rm(home, { recursive: true, force: true }); },
   };
 }
 

@@ -91,8 +91,8 @@ async function poller(config: Config, market: () => MarketClient, existingHome?:
   const agents = { create: vi.fn(async () => "agent"), send: vi.fn(async () => {}), idle: vi.fn(async () => false) };
   const worker = startPoller(server, { market: async () => market(), agents: () => agents }, { root, settings });
   let stopped = false;
-  const stop = () => { if (!stopped) worker.stop(); stopped = true; };
-  cleanups.push(async () => { stop(); await rm(home, { recursive: true, force: true }); });
+  const stop = async () => { const wasStopped = stopped; stopped = true; if (!wasStopped) await worker.stop(); };
+  cleanups.push(async () => { await stop(); await rm(home, { recursive: true, force: true }); });
   let polls = 0;
   /** Runs one manual poll and waits until its result is on show. */
   async function poll() {
@@ -284,12 +284,12 @@ describe("credential binding in the poller", () => {
     const first = await poller(config, () => fake.client(KEY_A));
     await first.poll();
     const savedId = (await first.record()).credentialBindingId;
-    first.stop();
+    await first.stop();
 
     const restarted = await poller(config, () => fake.client(KEY_A), first.home);
     expect((await restarted.poll()).bidScope).toMatchObject({ principal: "verified", handle: "illuwa-soft" });
     expect(await restarted.record()).toMatchObject({ trigger: "first-check", credentialBindingId: savedId });
-    restarted.stop();
+    await restarted.stop();
 
     // A restart that finds the key bound to another agent gets a new id.
     profileAgent = OTHER;
