@@ -7,6 +7,7 @@ import { sha256 } from "../recommend/canonical";
 import type { Candidate } from "./candidate";
 import { canonicalV1, omitted, payloadHashOf, sha256Text, valued, wireBody } from "./payload";
 import { CandidateStore } from "./store";
+import { TombstoneStore, tombstoneTimes } from "./tombstone";
 
 let root: string;
 beforeEach(async () => { root = await mkdtemp(join(tmpdir(), "near-market-approval-store-")); });
@@ -68,5 +69,27 @@ describe("CandidateStore", () => {
     expect(await store().revisions(jobId)).toEqual([1, 3]);
     const saved = await store().save("approval-1", jobId, candidate("초안 B"));
     expect(saved.ok && saved.record.revision).toBe(4);
+  });
+
+  it("numbers a new revision after the last one a tombstone kept, so a removed approval can never match it (#79)", async () => {
+    const tombstones = new TombstoneStore(root);
+    await tombstones.write(sha256(jobId), {
+      schema: "near-market.approval-tombstone.v1", policyVersion: "retention-v1", approvalId: "f".repeat(32), ...tombstoneTimes(Date.parse("2026-01-01T00:00:00.000Z")),
+      lastRevision: 3, revisions: [], approvals: [], attempts: [], claimKeys: [],
+    });
+    const saved = await store().save("approval-1", jobId, candidate("초안"));
+    expect(saved).toMatchObject({ ok: true, created: true, record: { revision: 4 } });
+    expect(await readdir(directory())).toEqual(["4.json"]);
+  });
+
+  it("refuses to number a revision past a tombstone it cannot read, and leaves the tombstone (#79)", async () => {
+    const tombstones = new TombstoneStore(root);
+    await tombstones.write(sha256(jobId), {
+      schema: "near-market.approval-tombstone.v1", policyVersion: "retention-v1", approvalId: "f".repeat(32), ...tombstoneTimes(Date.parse("2026-01-01T00:00:00.000Z")),
+      lastRevision: 3, revisions: [], approvals: [], attempts: [], claimKeys: [],
+    });
+    await writeFile(tombstones.path(sha256(jobId)), "{not json");
+    expect(await store().save("approval-1", jobId, candidate("초안"))).toEqual({ ok: false, revision: 0 });
+    expect(await readFile(tombstones.path(sha256(jobId)), "utf8")).toBe("{not json");
   });
 });

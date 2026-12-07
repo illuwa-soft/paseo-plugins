@@ -6,6 +6,7 @@ import { workerRoot } from "../poller";
 import { sha256 } from "../recommend/canonical";
 import type { Candidate } from "./candidate";
 import { canonicalV1, payloadHashOf, sha256Text, wireBodyOf } from "./payload";
+import { TombstoneStore } from "./tombstone";
 
 /** A profile's approval directory under plugin-data. */
 export function approvalRoot(handle: string): string {
@@ -17,7 +18,10 @@ export function approvalIdOf(handle: string, jobId: string): string {
   return sha256(`${handle}\u0000${jobId}`).slice(0, 32);
 }
 
-/** One stored candidate revision. It is written once and never changed or removed. */
+/**
+ * One stored candidate revision. It is written once and never changed; only the retention cleanup
+ * (#79) removes it, with the rest of its job's revisions, once a tombstone holds their hashes.
+ */
 export interface CandidateRecord {
   schema: typeof APPROVAL_POLICY.version;
   approvalId: string;
@@ -43,6 +47,15 @@ const REVISION = /^(\d+)\.json$/;
 export class CandidateStore {
   constructor(readonly root: string, private readonly now: () => Date = () => new Date()) {}
   private directory(jobId: string) { return join(this.root, "candidates", sha256(jobId)); }
+
+  /**
+   * The highest revision number a job ever had: the numbers on disk, and the last number a tombstone
+   * kept when the cleanup removed earlier revisions. A new revision always goes above it.
+   */
+  private async floor(jobId: string, last: number | undefined): Promise<number> {
+    const tombstone = await new TombstoneStore(this.root).read(sha256(jobId));
+    return Math.max(last ?? 0, tombstone?.lastRevision ?? 0);
+  }
 
   /** Every revision number stored for a job, ascending. */
   async revisions(jobId: string): Promise<number[]> {
@@ -72,7 +85,8 @@ export class CandidateStore {
   /**
    * Stores a candidate as the next revision, unless the latest revision already holds the same
    * payload hash: then that revision is returned and nothing is written. The next number follows the
-   * highest number on disk. A latest revision that cannot be read or verified is reported, never
+   * highest number on disk or in the job's tombstone; an unreadable tombstone is reported like a
+   * damaged revision. A latest revision that cannot be read or verified is reported, never
    * removed or written past, so a damaged file is kept for inspection.
    */
   async save(approvalId: string, jobId: string, candidate: Candidate): Promise<{ ok: true; record: CandidateRecord; created: boolean } | { ok: false; revision: number }> {
@@ -85,8 +99,11 @@ export class CandidateStore {
         catch { return { ok: false, revision: last }; }
       }
       if (latest && latest.payloadHash === candidate.payloadHash) return { ok: true, record: latest, created: false };
+      let floor: number;
+      try { floor = await this.floor(jobId, last); }
+      catch { return { ok: false, revision: last ?? 0 }; }
       const record: CandidateRecord = {
-        schema: APPROVAL_POLICY.version, approvalId, revision: (last ?? 0) + 1, payloadHash: candidate.payloadHash,
+        schema: APPROVAL_POLICY.version, approvalId, revision: floor + 1, payloadHash: candidate.payloadHash,
         preparedAt: this.now().toISOString(), content: candidate.content, wireBody: candidate.wireBody, jobRawSha256: candidate.jobRawSha256,
         preview: candidate.preview,
       };

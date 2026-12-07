@@ -8,6 +8,7 @@ import { MYSELF_BIDS_URL, openMarketWorkspace, queryProfiles, readDashboard, sta
 import { BID_TEXT, bidFilterMatches, countsLine, emptyText, myselfArea, principalNote, readAlerts, rowPrincipal, scopeBadge, type BidFilter } from "./bid-scope";
 import { phaseLabel } from "./status";
 import { Recommendations } from "./recommendations";
+import { AuditPanel } from "./audit";
 
 type Colors = PluginSurfaceProps["theme"]["colors"];
 const filters = [
@@ -245,5 +246,6 @@ export function MarketScreen({ theme, layout, navigation, host }: PluginSurfaceP
     </View>}
     {selected && <Recommendations key={`recommendations:${selected.handle}`} handle={selected.handle} hostId={host.id} colors={colors}
       openAgent={navigation ? (agentId) => navigation.openAgent({ agentId, serverId: host.id }) : undefined} />}
+    {selected && <AuditPanel key={`audit:${selected.handle}`} handle={selected.handle} colors={colors} />}
   </ScrollView>;
 }

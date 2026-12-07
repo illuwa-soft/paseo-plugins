@@ -84,11 +84,15 @@ export class RunStore {
 
   async list(): Promise<string[]> { return this.names(); }
 
-  /** Removes runs past the count cap and runs older than the age limit, always keeping the newest run. */
-  private async prune(): Promise<void> {
+  /**
+   * Removes runs past the count cap and runs older than the age limit, always keeping the newest run.
+   * It runs after every save and from the daily cleanup (#79); returns how many runs it removed.
+   */
+  async prune(): Promise<number> {
     const names = await this.names();
     const cutoff = this.now().getTime() - this.maxAgeMs;
     const stale = names.slice(0, -1).filter((name, index) => index < names.length - this.keep || startedAtOf(name) < cutoff);
     await Promise.all(stale.map((name) => rm(join(this.runs, name), { force: true })));
+    return stale.length;
   }
 }

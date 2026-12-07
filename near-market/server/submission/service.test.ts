@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -27,6 +27,11 @@ import { sha256Text } from "../approval/payload";
 import { approvalService } from "../approval/service";
 import { approvalRoot, CandidateStore } from "../approval/store";
 import { submissionService } from "./service";
+import { RETENTION_POLICY } from "../../shared/audit";
+import { observedKinds } from "../audit/observations";
+import { retainProfile } from "../audit/retention";
+import { auditService } from "../audit/service";
+import { TombstoneStore } from "../approval/tombstone";
 
 let home: string;
 const realFetch = vi.fn(async () => { throw new Error("real network is never used in tests"); });
@@ -646,5 +651,157 @@ describe("market.bid.submit", () => {
     const input = await approved(context);
     expect(await context.service.attempt({ handle, approvalId: input.approvalId })).toEqual({ status: "none" });
     expect(await context.service.attempt({ handle: "nobody", approvalId: input.approvalId })).toEqual({ status: "unknown-profile" });
+  });
+});
+
+describe("retention and audit over real approvals (#79)", () => {
+  const DAY = 24 * 60 * MINUTE;
+  const approvalEvent = async () => (await ledgerKinds()).find((event) => event.kind === "approval") as unknown as { expiresAt: string; nonce: string };
+  const candidates = () => readdir(join(approvalRoot(handle), "candidates")).catch(() => [] as string[]);
+  const claims = () => readdir(join(researchRoot(handle), "claims")).catch(() => [] as string[]);
+  const audit = (now: number) => auditService({ known: async (name) => name === handle, retention: () => null, now: () => new Date(now) });
+
+  it("replaces approved evidence with a tombstone 90 days after it settled, and the old approval is never usable again", async () => {
+    const context = await setup();
+    const input = await approved(context);
+    const settled = Date.parse((await approvalEvent()).expiresAt);
+    const ledger = await ledgerText();
+
+    const before = await retainProfile(handle, { now: new Date(settled + RETENTION_POLICY.evidenceMs - 1) });
+    expect(before).toMatchObject({ tombstoned: 0, unapprovedRemoved: 0, lockedKept: 0, skipped: [], error: null });
+    expect(await candidates()).toEqual([sha256(jobId)]);
+    // The candidate keeps its research claim, though the claim is older than 30 days.
+    expect(before.researchRemoved).toBe(0);
+    expect(await claims()).toContain(`${context.claimKey}.json`);
+
+    const at = settled + RETENTION_POLICY.evidenceMs;
+    expect(await retainProfile(handle, { now: new Date(at) })).toMatchObject({ tombstoned: 1, researchRemoved: 1, error: null });
+    expect(await candidates()).toEqual([]);
+    expect(await claims()).toEqual([]);
+    // The ledger is read only: the same bytes, the approval event still there.
+    expect(await ledgerText()).toBe(ledger);
+    const tombstone = await readFile(new TombstoneStore(approvalRoot(handle)).path(sha256(jobId)), "utf8");
+    expect(JSON.parse(tombstone)).toMatchObject({ lastRevision: 1, revisions: [{ revision: 1, payloadHash: input.payloadHash }], approvals: [{ eventId: input.eventId }], claimKeys: [context.claimKey] });
+    for (const secret of [PROPOSAL.slice(0, 6), TOKEN, "Bearer", "illuwa-agent", jobId, (await approvalEvent()).nonce]) expect(tombstone).not.toContain(secret);
+
+    // A pruned approval is refused and nothing is sent.
+    context.clock.at = at;
+    expect(await context.service.submit(input)).toMatchObject({ status: "refused", reasons: [{ code: "approval_stale" }] });
+    expect(context.market.posts()).toHaveLength(0);
+    expect(await ledgerText()).toBe(ledger);
+
+    // The tombstone stays 365 days.
+    const end = at + RETENTION_POLICY.tombstoneMs;
+    expect(await retainProfile(handle, { now: new Date(end - 1) })).toMatchObject({ tombstonesRemoved: 0 });
+    expect(await retainProfile(handle, { now: new Date(end) })).toMatchObject({ tombstonesRemoved: 1 });
+    expect(await ledgerText()).toBe(ledger);
+  });
+
+  it("never removes a job an unknown submission locks, and flags it for review every 90 days", async () => {
+    const context = await setup();
+    const input = await approved(context);
+    context.market.state.posts = [new TypeError("fetch failed")];
+    context.market.state.listAfterPost = false;
+    expect(await context.service.submit(input)).toMatchObject({ attempt: { state: "unknown_submission", locked: true } });
+    await context.service.drain();
+    const ledger = await ledgerText();
+    const since = (await ledgerKinds()).filter((event) => event.kind === "outcome").at(-1) as unknown as { at: string };
+    const last = Date.parse(since.at);
+
+    expect(await retainProfile(handle, { now: new Date(last + 1000 * DAY) })).toMatchObject({ lockedKept: 1, tombstoned: 0, researchRemoved: 0, error: null });
+    expect(await candidates()).toEqual([sha256(jobId)]);
+    expect(await claims()).toContain(`${context.claimKey}.json`);
+    expect(await new CandidateStore(approvalRoot(handle)).latest(jobId)).not.toBeNull();
+    expect(await ledgerText()).toBe(ledger);
+
+    const reviews = async (offset: number) => {
+      const read = await audit(last + offset).read({ handle });
+      return read.status === "ok" ? read.reviews.map(({ state, periods, due }) => ({ state, periods, due })) : null;
+    };
+    expect(await reviews(RETENTION_POLICY.reviewEveryMs - 1)).toEqual([{ state: "unknown_submission", periods: 0, due: false }]);
+    expect(await reviews(RETENTION_POLICY.reviewEveryMs)).toEqual([{ state: "unknown_submission", periods: 1, due: true }]);
+    expect(await reviews(2 * RETENTION_POLICY.reviewEveryMs)).toEqual([{ state: "unknown_submission", periods: 2, due: true }]);
+
+    // Still locked after the cleanup: a new approval of the job sends nothing.
+    context.clock.at = T0;
+    const next = await approved(context);
+    expect(await context.service.submit(next)).toMatchObject({ status: "refused", reasons: [{ code: "job_locked" }] });
+    expect(context.market.posts()).toHaveLength(1);
+  });
+
+  it("leaves the ledger as it is when a cleanup is interrupted, and a later pass finishes it", async () => {
+    const context = await setup();
+    await approved(context);
+    const at = Date.parse((await approvalEvent()).expiresAt) + RETENTION_POLICY.evidenceMs;
+    const ledger = await ledgerText();
+
+    // Stopped after the tombstone was written: the candidates are all still in place.
+    const first = await retainProfile(handle, { now: new Date(at), hooks: { afterTombstone: async () => { throw new Error("crash"); } } });
+    expect(first).toMatchObject({ tombstoned: 0, error: "retention_failed" });
+    expect(await candidates()).toEqual([sha256(jobId)]);
+    expect(await new CandidateStore(approvalRoot(handle)).latest(jobId)).not.toBeNull();
+    expect(await ledgerText()).toBe(ledger);
+
+    // Stopped after the candidates were moved aside: nothing is left under the job's own name.
+    const second = await retainProfile(handle, { now: new Date(at), hooks: { afterTrash: async () => { throw new Error("crash"); } } });
+    expect(second.error).toBe("retention_failed");
+    expect((await candidates()).every((name) => name.startsWith(".trash-"))).toBe(true);
+    expect(await new CandidateStore(approvalRoot(handle)).latest(jobId)).toBeNull();
+
+    const third = await retainProfile(handle, { now: new Date(at) });
+    expect(third).toMatchObject({ error: null, researchRemoved: 1 });
+    expect(await candidates()).toEqual([]);
+    expect(await ledgerText()).toBe(ledger);
+    expect(context.market.posts()).toHaveLength(0);
+  });
+
+  it("shows the ledger with counts and no secret, nonce, proposal or raw market error", async () => {
+    const context = await setup();
+    const rejected = await approved(context);
+    context.market.state.posts = [{ status: 400, body: { error: { code: "invalid_amount", message: "amount too low for agent aat_x" }, requestId: "req-9" } }];
+    expect(await context.service.submit(rejected)).toMatchObject({ attempt: { state: "rejected" } });
+    const conflict = await approved(context);
+    context.market.state.listAfterPost = false;
+    context.market.state.posts = [{ status: 409, body: { error: { code: "duplicate" } } }];
+    await context.service.submit(conflict);
+    await context.service.drain();
+
+    const service = audit(T0);
+    // What the daemon records as it answers: a stale approval, a failure and a missing safeguard.
+    await service.observe(handle, observedKinds({ status: "refused", reasons: [{ code: "approval_stale", detail: "" }, { code: "ledger_write_failed", detail: "" }] }));
+    await service.observe(handle, ["capabilityBlocked"]);
+    const result = await service.read({ handle });
+    if (result.status !== "ok") throw new Error(result.status);
+    expect(result.ledger).toEqual({ state: "ok" });
+    expect(result.total).toBe((await ledgerKinds()).length);
+    expect(result.events[0]!.kind).toBe("outcome");
+    expect(result.counts).toMatchObject({ error: 2, stale: 1, conflict409: 1, capabilityBlocked: 1 });
+    expect(result.recordedSince).not.toBeNull();
+    const limited = await service.read({ handle, limit: 2 });
+    expect(limited.status === "ok" && limited.events.map((event) => event.eventId)).toEqual(result.events.slice(0, 2).map((event) => event.eventId));
+
+    const text = JSON.stringify(result);
+    const nonces = (await ledgerKinds()).filter((event) => event.kind === "approval").map((event) => (event as unknown as { nonce: string }).nonce);
+    for (const secret of [TOKEN, "Bearer", "Authorization", "authorization", "cookie", "Cookie", "amount too low", "aat_x", PROPOSAL.slice(0, 6), ...nonces]) {
+      expect(text).not.toContain(secret);
+    }
+    expect(text).toContain("invalid_amount");
+    expect(text).toContain("req-9");
+    expect(await auditService({ known: async () => false, retention: () => null }).read({ handle: "nobody" })).toEqual({ status: "unknown-profile" });
+  });
+
+  it("reports a damaged ledger and leaves it, removing nothing", async () => {
+    const context = await setup();
+    await approved(context);
+    const file = join(approvalRoot(handle), "ledger", LEDGER_FILE);
+    await writeFile(file, `${await ledgerText()}{broken\n`);
+    const damaged = await readFile(file, "utf8");
+    const result = await audit(T0).read({ handle });
+    expect(result).toMatchObject({ status: "ok", ledger: { state: "corrupt", line: 2 }, events: [], total: 0 });
+    const summary = await retainProfile(handle, { now: new Date(T0 + 1000 * DAY) });
+    expect(summary).toMatchObject({ skipped: ["ledger_corrupt"], tombstoned: 0, researchRemoved: 0, error: null });
+    expect(await candidates()).toEqual([sha256(jobId)]);
+    expect(await claims()).toContain(`${context.claimKey}.json`);
+    expect(await readFile(file, "utf8")).toBe(damaged);
   });
 });

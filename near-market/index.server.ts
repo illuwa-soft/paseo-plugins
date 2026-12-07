@@ -17,6 +17,10 @@ import { approveApproval, prepareApproval } from "./shared/approval";
 import { approvalService } from "./server/approval/service";
 import { readBidAttempt, submissionSettings, submitBid, writeGateOf } from "./shared/submission";
 import { submissionService } from "./server/submission/service";
+import { readAudit } from "./shared/audit";
+import { auditService } from "./server/audit/service";
+import { observedKinds } from "./server/audit/observations";
+import { startRetention } from "./server/audit/retention";
 
 export default function contribute(server: PluginServerContext) {
   const runtime = manageProfiles(server);
@@ -78,9 +82,23 @@ export default function contribute(server: PluginServerContext) {
       return entry ? entry.worker.dashboard(entry.config).workspaceId : null;
     },
   });
-  server.handle(startResearch, (input, { paseo }) => research.start(input, paseo));
+  // Retention (#79): one cleanup per configured profile shortly after start, then daily. It never
+  // calls the market and never rewrites the approval ledger.
+  const retention = startRetention({ handles: async () => (await runtime.read()).map(({ config }) => config.handle) });
+  const audit = auditService({
+    known: async (handle) => (await runtime.read()).some(({ config }) => config.handle === handle),
+    retention: (handle) => retention.last(handle),
+  });
+  /** Counts what an answer showed (a stale approval, a failure, a missing safeguard), then returns it unchanged. */
+  const observed = async <T extends Parameters<typeof observedKinds>[0]>(handle: string, result: Promise<T>): Promise<T> => {
+    const value = await result;
+    await audit.observe(handle, observedKinds(value));
+    return value;
+  };
+  server.handle(readAudit, (input) => audit.read(input));
+  server.handle(startResearch, (input, { paseo }) => observed(input.handle, research.start(input, paseo)));
   server.handle(readResearchStatus, (input) => research.status(input));
-  server.handle(resumeResearch, (input, { paseo }) => research.resume(input, paseo));
+  server.handle(resumeResearch, (input, { paseo }) => observed(input.handle, research.resume(input, paseo)));
   server.handle(readResearchBudget, ({ handle }) => research.readBudget(handle));
   server.handle(saveResearchBudget, ({ handle, remainingPreAwardBudget }) => research.saveBudget(handle, remainingPreAwardBudget));
   // Approval preparation and recording read one job with GET and write plugin-data only; they never post.
@@ -96,7 +114,7 @@ export default function contribute(server: PluginServerContext) {
     research: (handle, claimKey) => research.registered(handle, claimKey),
   });
   server.handle(prepareApproval, (input) => approval.prepare(input));
-  server.handle(approveApproval, (input) => approval.approve(input));
+  server.handle(approveApproval, (input) => observed(input.handle, approval.approve(input)));
   // The only market write path (#78). Off unless the host settings document "submission" names a
   // pilot job; a missing or unreadable document is off. Nothing here turns it on.
   const submissionState = server.registerSettings(submissionSettings);
@@ -113,10 +131,11 @@ export default function contribute(server: PluginServerContext) {
     },
     research: (handle, claimKey) => research.registered(handle, claimKey),
   });
-  server.handle(submitBid, (input) => submission.submit(input));
+  server.handle(submitBid, (input) => observed(input.handle, submission.submit(input)));
   server.handle(readBidAttempt, (input) => submission.attempt(input));
   return async () => {
     recommendations.stop();
+    await retention.stop();
     await submission.stop();
     await runtime.stop();
     await webhook.stop();
