@@ -234,7 +234,9 @@ it("submits an active assignment promptly after its worker turn ends and coalesc
     vi.mocked(s.market.assignments).mockClear();
     await Promise.all(Array.from({ length: 5 }, () => s.hooks["agent.turn.after"]!(workerTurn, { paseo: s.host })));
     await vi.waitFor(() => expect(s.market.submit).toHaveBeenCalledWith(pendingId, "# Ready"));
-    await vi.waitFor(() => expect(s.poller.status().phase).toBe("polling"));
+    // A tick still running from the host wake may submit first; the five hooks then share exactly one poll.
+    await vi.waitFor(() => expect(s.market.assignments).toHaveBeenCalledOnce());
+    await new Promise((resolve) => setTimeout(resolve, 200));
     expect(s.market.assignments).toHaveBeenCalledOnce();
     expect((await s.state()).rows[pendingId].phase).toBe("submitted");
   } finally { await s.cleanup(); }
