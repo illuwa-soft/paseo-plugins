@@ -321,12 +321,17 @@ export function submissionService(deps: SubmissionDeps) {
 
     // 6. Consume the approval and record `submitting`, synced, in the same ledger. Everything above
     // may have taken a while (job GET, every page of own bids), so the clock, the approval expiry,
-    // the job deadlines and the switch are read again here, under the ledger lock, right before.
+    // the job deadlines, the switch, the latest revision, the identity binding and the held key are
+    // read again here, right before. The job's candidate lock is held around the ledger transaction
+    // (order: submit lock -> job candidate lock -> ledger lock, see withJobLock), so no revision can
+    // be saved between the latest-revision check and the consume write (PR #80, F1).
     const requestOf: ConsumeEvent["request"] = { method: "POST", url: bidUrl(event.jobId), contentType: BID_CONTENT_TYPE, bodySha256: sha256Text(candidate.wireBody) };
     const consumeId = randomUUID();
+    const store = new CandidateStore(root(input.handle), now);
     let written: { created: true; consume: ConsumeEvent } | { created: false; result: SubmitResult };
+    let jobLocked = false;
     try {
-      written = await ledger.transact<typeof written>(async (events) => {
+      written = await store.locked(event.jobId, () => { jobLocked = true; return ledger.transact<typeof written>(async (events) => {
         const already = consumeOf(events, event.eventId);
         if (already) return { event: null, value: { created: false, result: { status: "attempt", created: false, attempt: viewOf(events, already) } } };
         const other = unresolvedFor(events, event.jobId, agentId);
@@ -342,14 +347,29 @@ export function submissionService(deps: SubmissionDeps) {
         try { gate = await deps.gate(); } catch { gate = { mode: "off", reason: "settings_unreadable" }; }
         if (gate.mode !== "pilot") return no({ status: "writes_disabled", reason: gate.reason });
         if (gate.pilotJobId !== event.jobId) return no(refuse("pilot_job_mismatch", "확인하는 동안 파일럿 잡 설정이 바뀌어 보내지 않습니다"));
+        // The latest revision is read under the job's candidate lock, which a save needs too.
+        let current: CandidateRecord | null;
+        try { current = await store.latest(event.jobId); }
+        catch { return no(refuse("candidate_store_corrupt", "확인하는 동안 승인 후보를 검증하지 못했습니다. 파일은 그대로 두었고 보내지 않았습니다")); }
+        // No await from here to the returned event: the binding and the held key are the poller's
+        // current in-memory values at the moment the consume is decided.
+        if (!profile.sameCredential(market)) return no(refuse("credential_changed", "확인하는 동안 명의를 확인한 키가 바뀌어 보내지 않습니다. 명의 재확인 뒤 다시 승인하세요"));
+        const fresh = evaluate(event, { latest: current && { revision: current.revision, payloadHash: current.payloadHash }, binding: profile.binding(), now: t });
+        if (fresh.state === "stale") return no(refuse("approval_stale", `확인하는 동안 승인이 무효가 되었습니다: ${fresh.staleReasons.map((reason) => staleText[reason] ?? reason).join(", ")}. 다시 준비해 승인하세요`));
         const consume: ConsumeEvent = {
           schema: "bid-attempt-v1", kind: "consume", eventId: consumeId, approvalEventId: event.eventId, approvalId: event.approvalId,
           revision: event.revision, payloadHash: event.payloadHash, jobId: event.jobId, attemptId: randomUUID(),
           principal: { agentId, credentialBindingId: event.principal.credentialBindingId }, at: t.toISOString(), state: "submitting", request: requestOf,
         };
         return { event: consume, value: { created: true, consume } };
-      });
+      }); });
     } catch (error) {
+      // The job's candidate lock was never taken: nothing was decided or written.
+      if (!jobLocked) {
+        return isCode(error, "EEXIST")
+          ? refuse("submit_busy", "같은 잡의 승인 후보를 다른 작업이 쓰는 중이라 보내지 않았습니다. 잠시 뒤 다시 시도하세요")
+          : refuse("lock_failed", "승인 후보 잠금을 만들지 못해 보내지 않았습니다");
+      }
       if (error instanceof LedgerCorrupt) return refuse("ledger_corrupt", `승인 원장 ${error.line}번째 줄을 읽지 못했습니다. 아무것도 보내지 않았습니다`);
       // The line may have landed although a later step failed (the directory sync after the rename):
       // read back. A consume that is there is the attempt; it is never posted from here, so it stays

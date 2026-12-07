@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -178,7 +179,6 @@ async function setup(options: { failCommit?: () => boolean; failAfterRename?: ()
   await writeFile(join(directory, RESULT_FILE), JSON.stringify({ ...document, resultHash: resultHashOf(document) }));
 
   const market = bidMarket(job(3, { entriesCloseAt: iso(120 * MINUTE) }));
-  const held = new MarketClient(TOKEN, market.request);
   const live = {
     binding: verified as BindingRecord | null,
     token: TOKEN,
@@ -186,6 +186,8 @@ async function setup(options: { failCommit?: () => boolean; failAfterRename?: ()
     workload: { complete: true, reason: null, items: [{ kind: "bid", ref: "bid-old", jobId: "job-old" }] } as Workload,
     netLow: "12.5" as string | null,
     researchFails: false,
+    /** The client the identity binding was checked with; replaced to model a key rotation mid-check. */
+    held: new MarketClient(TOKEN, market.request),
   };
   const clock = { at: T0 };
   const sleeps: number[] = [];
@@ -211,7 +213,7 @@ async function setup(options: { failCommit?: () => boolean; failAfterRename?: ()
       return {
         binding: () => live.binding,
         market: async () => new MarketClient(live.token, market.request),
-        sameCredential: (client) => held.sameCredential(client as MarketClient),
+        sameCredential: (client) => live.held.sameCredential(client as MarketClient),
         workload: async () => live.workload,
       };
     },
@@ -714,6 +716,67 @@ describe("market.bid.submit", () => {
     expect(await restarted.attempt({ handle, approvalId: input.approvalId })).toMatchObject({ attempt: { state: "submitting" } });
     expect(context.market.calls.filter((call) => call.url.includes("agents/me/bids"))).toHaveLength(0);
     expect(context.market.posts()).toHaveLength(0);
+  });
+
+  // PR #80 review F1: the binding, the held key and the latest revision can change while the own-bid
+  // list is read; the final consume checks them again, so a stale approval is never consumed or posted.
+  it("sends nothing when the identity binding is re-checked while the own bids are read", async () => {
+    const context = await setup();
+    const input = await approved(context);
+    context.market.state.onGet = (url) => {
+      if (url.includes("agents/me/bids")) context.live.binding = { ...verified, status: "needs-check", reason: "key-rotated", agentId: null, handle: null } as BindingRecord;
+    };
+    const result = await context.service.submit(input);
+    expect(result).toMatchObject({ status: "refused", reasons: [{ code: "approval_stale" }] });
+    expect(context.market.posts()).toHaveLength(0);
+    expect((await ledgerKinds()).filter((event) => event.kind === "consume")).toHaveLength(0);
+  });
+
+  it("sends nothing when the binding is verified again, with a new generation, while the own bids are read", async () => {
+    const context = await setup();
+    const input = await approved(context);
+    context.market.state.onGet = (url) => {
+      if (url.includes("agents/me/bids")) context.live.binding = { ...verified, verifiedAt: T0 + 1, checkedAt: T0 + 1 };
+    };
+    expect(await context.service.submit(input)).toMatchObject({ status: "refused", reasons: [{ code: "approval_stale" }] });
+    expect(context.market.posts()).toHaveLength(0);
+  });
+
+  it("sends nothing when the held client's key is no longer the verified one at the consume", async () => {
+    const context = await setup();
+    const input = await approved(context);
+    context.market.state.onGet = (url) => {
+      if (url.includes("agents/me/bids")) context.live.held = new MarketClient(`aat_${"f".repeat(32)}`, context.market.request);
+    };
+    expect(await context.service.submit(input)).toMatchObject({ status: "refused", reasons: [{ code: "credential_changed" }] });
+    expect(context.market.posts()).toHaveLength(0);
+  });
+
+  it("sends nothing when a new revision is prepared while the own bids are read", async () => {
+    const context = await setup();
+    const input = await approved(context);
+    const spy = vi.spyOn(MarketClient.prototype, "bids").mockImplementationOnce(async function () {
+      spy.mockRestore();
+      const newer = await context.approvals.prepare({ handle, claimKey: context.claimKey, terms: { ...terms, slaSeconds: 172_800 } });
+      expect(newer).toMatchObject({ status: "prepared", revision: input.revision + 1 });
+      return { bids: [], total: 0 };
+    });
+    expect(await context.service.submit(input)).toMatchObject({ status: "refused", reasons: [{ code: "approval_stale" }] });
+    expect(context.market.posts()).toHaveLength(0);
+    expect((await ledgerKinds()).filter((event) => event.kind === "consume")).toHaveLength(0);
+  });
+
+  it("holds the job's candidate lock from the latest-revision check through the consume write", async () => {
+    const lockOwner = join(approvalRoot(handle), "candidate-locks", sha256(jobId), "state.lock", "owner.json");
+    // The first ledger commit after the approval is the consume line: the lock must still be held then.
+    const watch = { on: false, held: null as boolean | null };
+    const context = await setup({ failCommit: () => { if (watch.on && watch.held === null) watch.held = existsSync(lockOwner); return false; } });
+    const input = await approved(context);
+    watch.on = true;
+    expect(await context.service.submit(input)).toMatchObject({ status: "attempt", created: true });
+    expect(watch.held).toBe(true);
+    expect(context.market.posts()).toHaveLength(1);
+    expect(existsSync(lockOwner)).toBe(false);
   });
 
   it("reads no attempt for an approval that was never submitted", async () => {
