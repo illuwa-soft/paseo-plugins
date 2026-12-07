@@ -2,17 +2,24 @@ import type { ApprovalTerms, Refusal } from "../../shared/approval";
 import type { BindingRecord } from "../binding";
 import { buildCandidate, type Candidate, type RegisteredResearch } from "./candidate";
 import { sha256Text } from "./payload";
+import { inputsStaleReasons, type CurrentInputs, type InputsStaleCode } from "./current";
 import type { CandidateRecord } from "./store";
 
 /** The job GET a recheck reads; the only market call it makes. */
 export interface JobReader { job(id: string): Promise<{ job: Record<string, unknown>; raw: string }> }
 
 /** Why a stored revision no longer rebuilds to the same payload. */
-export type RecheckCode = "identity_needs_check" | "credential_changed" | "candidate_refused" | "job_unavailable" | "payload_changed";
+export type RecheckCode = "identity_needs_check" | "credential_changed" | "candidate_refused" | "job_unavailable" | "payload_changed" | InputsStaleCode;
 export interface RecheckRefusal { code: RecheckCode; detail: string }
 
 export type Recheck<M> =
-  | { ok: true; binding: BindingRecord & { status: "verified"; agentId: string }; research: RegisteredResearch; market: M; candidate: Candidate }
+  | {
+    ok: true; binding: BindingRecord & { status: "verified"; agentId: string }; research: RegisteredResearch; market: M; candidate: Candidate;
+    /** The fresh job GET the candidate was rebuilt from. */
+    job: Record<string, unknown>;
+    /** The current inputs the revision was checked against; null when none were given. */
+    current: CurrentInputs | null;
+  }
   | { ok: false; reasons: RecheckRefusal[] };
 
 export interface RecheckInput<M extends JobReader> {
@@ -29,6 +36,11 @@ export interface RecheckInput<M extends JobReader> {
   sameCredential?(market: M): boolean;
   /** Why the job could not be read, as a constant text. */
   failure(error: unknown): string;
+  /**
+   * The current operator inputs and rate settings. Given, a revision whose research ran on other
+   * inputs, settings or Myself commitments is stale (PR #80, S1).
+   */
+  current?(): Promise<CurrentInputs>;
   at: Date;
 }
 
@@ -46,8 +58,9 @@ const refuse = (code: RecheckCode, detail: string): { ok: false; reasons: Rechec
 /**
  * Checks a stored revision against the present (#77, reused by #78). In order: the identity is
  * verified and bound as in the revision; the research result still reads back; the market client
- * uses the verified key; a fresh job GET and that research rebuild the very same payload hash.
- * Any change is a refusal: the revision has to be prepared and approved again.
+ * still matches the current operator inputs, rate settings and Myself commitments, when given (PR #80,
+ * S1); the market client uses the verified key; a fresh job GET and that research rebuild the very
+ * same payload hash. Any change is a refusal: the revision has to be prepared and approved again.
  */
 export async function recheckRevision<M extends JobReader>(input: RecheckInput<M>): Promise<Recheck<M>> {
   const { binding, record } = input;
@@ -60,6 +73,12 @@ export async function recheckRevision<M extends JobReader>(input: RecheckInput<M
 
   const research = await input.research();
   if (!research) return refuse("candidate_refused", "등록된 조사 결과를 다시 읽지 못했습니다");
+  // Read from plugin-data and settings only, so a stale revision makes no market call at all.
+  const current = input.current ? await input.current() : null;
+  if (current) {
+    const stale = inputsStaleReasons(research.bundle, current);
+    if (stale.length > 0) return { ok: false, reasons: stale };
+  }
 
   let market: M;
   let job: Awaited<ReturnType<JobReader["job"]>>;
@@ -80,5 +99,5 @@ export async function recheckRevision<M extends JobReader>(input: RecheckInput<M
   if (rebuilt.candidate.payloadHash !== record.payloadHash) {
     return refuse("payload_changed", "공고·근거·정책 중 승인 내용이 바뀌었습니다. 다시 준비해 새 revision을 승인하세요");
   }
-  return { ok: true, binding: verified, research, market, candidate: rebuilt.candidate };
+  return { ok: true, binding: verified, research, market, candidate: rebuilt.candidate, job: job.job, current };
 }

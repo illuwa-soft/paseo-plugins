@@ -10,6 +10,7 @@ import type { Bids, BidResponse } from "../market-client";
 import type { RegisteredResearch } from "../approval/candidate";
 import { ApprovalLedger, approvalsOf, LedgerCorrupt, type ConsumeEvent, type LedgerEvent, type LedgerHooks, type OutcomeEvent } from "../approval/ledger";
 import { BID_CONTENT_TYPE, bidPath, bidUrl, sha256Text } from "../approval/payload";
+import { currentTermsReasons, inputsStaleReasons, type CurrentInputs } from "../approval/current";
 import { recheckRevision, type JobReader } from "../approval/recheck";
 import { evaluate, expiryOf } from "../approval/record";
 import { jobFailure, ledgerRoot } from "../approval/service";
@@ -40,6 +41,8 @@ export interface SubmissionDeps {
   gate(): Promise<WriteGate>;
   profile(handle: string): Promise<SubmissionProfile | null>;
   research(handle: string, claimKey: string): Promise<RegisteredResearch | null>;
+  /** The current operator inputs and rate settings, read again before the consume (PR #80, S1). */
+  inputs(handle: string): Promise<CurrentInputs>;
   root?(handle: string): string;
   now?(): Date;
   /** Test seam for the waits between re-reads of the agent's own bids. */
@@ -290,6 +293,7 @@ export function submissionService(deps: SubmissionDeps) {
       research: () => deps.research(input.handle, candidate.preview.research.claimKey),
       market: () => profile.market(),
       sameCredential: (market) => profile.sameCredential(market),
+      current: () => deps.inputs(input.handle),
     });
     if (!checked.ok) return refused(...checked.reasons);
     const { market } = checked;
@@ -306,9 +310,15 @@ export function submissionService(deps: SubmissionDeps) {
     if (preview.requiresVerifiable === true && !preview.verifiableOffered) reasons.push({ code: "verifiable_required", detail: "검증 가능 결과가 필요한 공고인데 제공하지 않는 입찰입니다" });
     const expiry = expiryOf(at, preview);
     if (!expiry.ok) reasons.push({ code: expiry.code, detail: expiry.detail });
-    reasons.push(...await capacityReasons(checked.research, profile, event.jobId));
+    let workload: Workload | null = null;
+    try { workload = await profile.workload(); } catch { workload = null; }
+    const approvedCapacity = capacityReasons(checked.research, workload, event.jobId);
+    // Capacity and the net low are computed again from the current inputs, settings and workload (PR #80, S1).
+    const recomputed = currentTermsReasons(checked.job, event.jobId, checked.current!, workload, at);
+    reasons.push(...(approvedCapacity.length > 0 ? approvedCapacity : recomputed.capacity));
     const net = preview.netLow;
     if (net === null || !isDecimal(net) || compareDecimal(net, "0") <= 0) reasons.push({ code: "net_payout_unconfirmed", detail: `최저 순수령액이 0보다 크지 않거나 없습니다(${net ?? "없음"})` });
+    else reasons.push(...recomputed.net);
     if (reasons.length > 0) return refused(...reasons);
 
     // 5. No bid of this agent on the job, across every page of its own bids.
@@ -318,6 +328,22 @@ export function submissionService(deps: SubmissionDeps) {
     if (bids.bids.length < bids.total) return refuse("bids_unavailable", `내 입찰 목록을 일부만 받았습니다(${bids.bids.length}/${bids.total})`);
     const existing = bidsOnJob(bids.bids, event.jobId);
     if (existing.length > 0) return refuse("duplicate_bid", `이 잡에 이미 내 입찰이 있습니다(${existing.map((row) => row.bidId ?? "bidId 없음").join(", ")})`);
+
+    // 5b. The own-bid read may have taken a while: the operator inputs, the rate settings and the
+    // workload are read again, as the last reads before the locks, and checked the same way (PR #80,
+    // S1). They are file and settings reads that no lock below serializes, so they stay out of the
+    // consume decision: an inputs save or a settings write landing after this read and before the
+    // consume write (lock acquisition and one ledger transaction, no market call) is not seen.
+    const late = await deps.inputs(input.handle);
+    let lateWorkload: Workload | null = null;
+    try { lateWorkload = await profile.workload(); } catch { lateWorkload = null; }
+    const lateAt = now();
+    const lateStale = inputsStaleReasons(checked.research.bundle, late);
+    if (lateStale.length > 0) return refused(...lateStale);
+    const lateTerms = currentTermsReasons(checked.job, event.jobId, late, lateWorkload, lateAt);
+    const lateCapacity = capacityReasons(checked.research, lateWorkload, event.jobId);
+    const lateReasons = [...(lateCapacity.length > 0 ? lateCapacity : lateTerms.capacity), ...lateTerms.net];
+    if (lateReasons.length > 0) return refused(...lateReasons);
 
     // 6. Consume the approval and record `submitting`, synced, in the same ledger. Everything above
     // may have taken a while (job GET, every page of own bids), so the clock, the approval expiry,
@@ -401,14 +427,12 @@ export function submissionService(deps: SubmissionDeps) {
   }
 
   /** The capacity the research was approved under still holds: confirmed then, no new work since. */
-  async function capacityReasons(research: RegisteredResearch, profile: SubmissionProfile, jobId: string): Promise<Reason[]> {
+  function capacityReasons(research: RegisteredResearch, workload: Workload | null, jobId: string): Reason[] {
     const capacity = research.bundle.capacity;
     const gate = research.bundle.recommendation.candidate?.gateResults.find((result) => result.id === "schedule_capacity");
     if (!capacity.capacityComplete || gate?.status !== "pass") {
       return [{ code: "capacity_unconfirmed", detail: `조사 당시 용량 확인이 끝나지 않았습니다(capacityComplete=${capacity.capacityComplete}, 일정·용량 게이트 ${gate?.status ?? "없음"})` }];
     }
-    let workload: Workload | null = null;
-    try { workload = await profile.workload(); } catch { workload = null; }
     if (!workload?.complete) return [{ code: "capacity_unconfirmed", detail: `지금 입찰·배정 목록이 불완전합니다(${workload?.reason ?? "조회 실패"})` }];
     const keyOf = (item: Workload["items"][number]) => item.jobId ?? `ref:${item.ref}`;
     const known = new Set((capacity.workload?.items ?? []).map(keyOf));

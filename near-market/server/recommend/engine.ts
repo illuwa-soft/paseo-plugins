@@ -134,7 +134,7 @@ const SCHEDULE_NEXT = ["본문 납품 기한 또는 제안 납품기간·선정 
  * are not evidence of delivery in time, so it passes only with a stored schedule judgment that passes,
  * and only when every pending bid's selection timing and SLA are known the same way.
  */
-function scheduleCapacity(job: BoardJob, at: number, inputs: OperatorInputs, own: EngineJobInputs | undefined,
+export function scheduleCapacity(job: BoardJob, at: number, inputs: OperatorInputs, own: EngineJobInputs | undefined,
   economics: EconomicsSnapshot | null, workload: Workload | null, list: SemanticJudgment[],
   judgments: Record<string, SemanticJudgment[]>): { gate: GateResult; scenario: string | null } {
   const deadlines = (["entriesCloseAt", "quoteDeadlineAt"] as const).map((field) => [field, text(job, field)] as const)
@@ -233,7 +233,7 @@ function scheduleCapacity(job: BoardJob, at: number, inputs: OperatorInputs, own
 interface Economics { gate: GateResult; A: string | null; cost: Range | null; net: Range | null }
 
 /** N = A×fee − C at low/base/high. Without A it holds and never borrows the job's budget. */
-function economicsGate(budget: string | null, token: string | null, own: EngineJobInputs | undefined, economics: EconomicsSnapshot | null,
+export function economicsGate(budget: string | null, token: string | null, own: EngineJobInputs | undefined, economics: EconomicsSnapshot | null,
   policy: RecommendationPolicy): Economics {
   const amount = own?.amount ?? null;
   const priced = own ? costRange(own.costs, economics) : null;

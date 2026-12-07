@@ -134,6 +134,10 @@ const refusalLabels: Record<SubmitRefusalCode, string> = {
   clock_unknown: "시각 확인 불가",
   lock_failed: "제출 잠금 생성 실패",
   precheck_failed: "보내기 전 확인 중 오류",
+  settings_changed: "조사 뒤 단가·원가표·용량 설정 변경",
+  myself_changed: "조사 뒤 Myself 약정 변경",
+  inputs_changed: "조사 뒤 운영 입력 변경",
+  capacity_exceeded: "지금 용량 초과",
 };
 export function submitRefusalLabel(code: SubmitRefusalCode): string { return refusalLabels[code]; }
 

@@ -125,7 +125,7 @@ export const submitRefusalCodes = [
   "submit_busy", "job_locked", "candidate_store_corrupt", "credential_changed", "payload_changed", "job_unavailable", "candidate_refused",
   "job_not_open", "verifiable_required", "deadline_unknown", "deadline_passed", "capacity_unconfirmed", "capacity_changed",
   "net_payout_unconfirmed", "bids_unavailable", "duplicate_bid", "request_mismatch", "ledger_corrupt", "ledger_write_failed", "clock_unknown",
-  "lock_failed", "precheck_failed",
+  "lock_failed", "precheck_failed", "settings_changed", "myself_changed", "inputs_changed", "capacity_exceeded",
 ] as const;
 export type SubmitRefusalCode = typeof submitRefusalCodes[number];
 

@@ -191,6 +191,7 @@ export const approveRefusalCodes = [
   "nonce_unknown", "nonce_used", "nonce_superseded", "nonce_expired", "nonce_mismatch", "amount_mismatch", "handle_mismatch", "approver_invalid",
   "revision_stale", "payload_changed", "candidate_store_corrupt", "identity_needs_check", "credential_changed", "job_unavailable",
   "candidate_refused", "deadline_unknown", "deadline_passed", "clock_unknown", "ledger_corrupt", "ledger_write_failed",
+  "settings_changed", "myself_changed", "inputs_changed",
 ] as const;
 export type ApproveRefusalCode = typeof approveRefusalCodes[number];
 
