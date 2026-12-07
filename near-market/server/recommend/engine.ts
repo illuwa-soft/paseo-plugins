@@ -58,7 +58,7 @@ function gate(id: GateId, status: GateStatus, source: string, reason: string, ne
   return { id, status, source, reason, next: status === "hold" ? next : [] };
 }
 
-/** A gate that only a stored judgment can move; without one it holds with "의미 판정 필요". */
+/** A gate that only a stored judgment can move; without one it holds, asking for a meaning judgment. */
 function semantic(id: GateId, list: SemanticJudgment[], subject: string): GateResult {
   const found = judgment(list, id as SemanticJudgment["gateId"]);
   if (found && isStatus(found.choice)) return gate(id, found.choice, `judgment:${found.source}`, found.reason, [`${subject} 추가 근거`]);
