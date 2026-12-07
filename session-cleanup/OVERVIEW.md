@@ -27,7 +27,7 @@ dirty or unpushed worktrees and pinned workspaces are always kept.
 
 Requires Paseo 0.18 or newer on macOS or Linux with `python3` on the daemon's PATH. The plugin
 starts in preview mode: scheduled runs only record the plan. Switch to execute mode in
-Settings → Plugins → Session cleanup when the preview looks right.
+Settings → Plugins → Paseo 세션 정리 when the preview looks right.
 
 ## Settings
 

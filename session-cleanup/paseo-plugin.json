@@ -1,6 +1,6 @@
 {
   "id": "session-cleanup",
-  "name": "Session cleanup",
+  "name": "Paseo 세션 정리",
   "description": "Hourly archive of idle agents and empty unpinned workspaces, with a preview tree",
   "requirements": {
     "paseo": ">=0.18.0"

@@ -1,6 +1,6 @@
 {
   "name": "@illuwa-soft/paseo-session-cleanup",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Paseo plugin: hourly archive of idle agents and empty workspaces, with a preview tree",
   "license": "MIT",
   "type": "module",

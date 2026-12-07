@@ -6,7 +6,7 @@ import { useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { type Counts, type HistoryEntry, previewRpc, reasonLabel, runNowRpc, type TreeRow } from "../shared/contracts";
 import { type Filter, FILTERS, rowMark, visibleRows } from "./filter";
-import { formatHours, formatTime, HISTORY_KEY, PREVIEW_KEY, useHistory, usePreview } from "./queries";
+import { CLEANUP_TITLE, formatHours, formatTime, HISTORY_KEY, PREVIEW_KEY, useHistory, usePreview } from "./queries";
 
 let cachedFilter: Filter = "all";
 
@@ -137,7 +137,7 @@ export function CleanupScreen({ theme, layout }: PluginScreenProps) {
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.body}>
       <View style={{ gap: 4 }}>
-        <Text style={styles.title}>세션 정리</Text>
+        <Text style={styles.title}>{CLEANUP_TITLE}</Text>
         <Text style={mode === "execute" ? styles.warning : styles.muted}>
           {mode === "execute"
             ? "실행 모드: 예약 실행이 실제로 보관합니다."
