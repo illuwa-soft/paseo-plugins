@@ -48,14 +48,21 @@ export function writeGateOf(state: { status: string; values?: unknown } | null |
 
 /**
  * Where one submission attempt stands. `submitting` is written before the POST; every other state
- * is an outcome. `submitting` and `unknown_submission` keep the job locked: a later attempt for the
- * same job and agent is refused, and nothing is ever sent again on its behalf.
+ * is an outcome. `submitting`, `unknown_submission` and `sent_unverified` keep the job locked: a
+ * later attempt for the same job and agent is refused, and nothing is ever sent again on its behalf.
+ * A sent bid that could not be matched to the approval blocks local writes until it is checked.
  */
 export const attemptStates = [
   "submitting", "confirmed_submitted", "sent_unverified", "existing_match", "conflict", "rejected", "unknown_submission",
 ] as const;
 export type AttemptState = typeof attemptStates[number];
-export const unresolvedStates: readonly AttemptState[] = ["submitting", "unknown_submission"];
+export const unresolvedStates: readonly AttemptState[] = ["submitting", "unknown_submission", "sent_unverified"];
+
+/**
+ * A market bid id as it may be stored: an opaque token of at most 256 characters. Anything else is
+ * treated as if the market had returned no id.
+ */
+export const bidIdSchema = z.string().max(256).regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/);
 
 /** Which evidence settled an outcome. */
 export const outcomeBases = ["response", "conflict_readback", "reconcile", "restart"] as const;
@@ -111,6 +118,7 @@ export const submitRefusalCodes = [
   "submit_busy", "job_locked", "candidate_store_corrupt", "credential_changed", "payload_changed", "job_unavailable", "candidate_refused",
   "job_not_open", "verifiable_required", "deadline_unknown", "deadline_passed", "capacity_unconfirmed", "capacity_changed",
   "net_payout_unconfirmed", "bids_unavailable", "duplicate_bid", "request_mismatch", "ledger_corrupt", "ledger_write_failed", "clock_unknown",
+  "lock_failed", "precheck_failed",
 ] as const;
 export type SubmitRefusalCode = typeof submitRefusalCodes[number];
 

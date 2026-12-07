@@ -100,9 +100,24 @@ describe("ApprovalLedger", () => {
       { ...consume, request: { ...consume.request, contentType: "text/plain" } },
       { ...outcome, marketError: { code: "x", requestId: null, message: "raw body" } },
       { ...outcome, state: "submitting" },
+      { ...outcome, bidId: "b".repeat(257) },
+      { ...outcome, bidId: "bid 1" },
     ];
     for (const value of rejected) await expect(append(ledger, value as LedgerEvent)).rejects.toThrow();
     expect(await ledger.read()).toHaveLength(3);
+  });
+
+  it("leaves the ledger readable with the new line when the directory sync after the rename fails", async () => {
+    const ledger = new ApprovalLedger(root, { async afterRename() { throw new Error("injected dir sync"); } });
+    await expect(append(ledger, event(1))).rejects.toThrow("injected dir sync");
+    expect(await new ApprovalLedger(root).read()).toEqual([event(1)]);
+  });
+
+  it("lets an async decision run under the lock and append nothing when it declines", async () => {
+    const ledger = new ApprovalLedger(root);
+    await append(ledger, event(1));
+    expect(await ledger.transact(async (events) => { await Promise.resolve(); return { event: null, value: events.length }; })).toBe(1);
+    expect(await ledger.read()).toHaveLength(1);
   });
 
   it("serializes concurrent appends without losing one", async () => {

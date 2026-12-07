@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { ApprovalPreview } from "../../shared/approval";
 import { compareDecimal, isDecimal } from "../../shared/decimal";
-import type { AttemptState, ComparedField, Comparison, FieldResult, ReadbackFinding } from "../../shared/submission";
+import { bidIdSchema, type AttemptState, type ComparedField, type Comparison, type FieldResult, type ReadbackFinding } from "../../shared/submission";
 import { marketErrorFields } from "../recommend/collect";
 
 /** The bid the approval allows, as the comparisons need it. */
@@ -27,7 +27,8 @@ export function snapshotOf(preview: ApprovalPreview): BidSnapshot {
 const loose = <T extends z.ZodType>(schema: T) => schema.optional().catch(undefined);
 /** A bid as the market returns it; every field is optional and a malformed one counts as missing. */
 const bidRow = z.object({
-  bidId: loose(z.string().min(1)),
+  // The same limit as the ledger: an id the ledger would not store counts as missing.
+  bidId: loose(bidIdSchema),
   jobId: loose(z.string().min(1)),
   bidderAgentId: loose(z.string().min(1)),
   amount: loose(z.union([z.string(), z.number()]).transform(String)),

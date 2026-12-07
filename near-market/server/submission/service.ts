@@ -52,6 +52,7 @@ type Reason = { code: SubmitRefusalCode; detail: string };
 const refused = (...reasons: Reason[]): SubmitResult => ({ status: "refused", reasons });
 const refuse = (code: SubmitRefusalCode, detail: string): SubmitResult => refused({ code, detail });
 const isCode = (error: unknown, code: string) => error instanceof Error && "code" in error && error.code === code;
+const STOPPING = "플러그인이 멈추는 중이라 보내지 않습니다. 다시 시작한 뒤 상태를 확인하세요";
 
 const staleText: Record<string, string> = {
   revision_changed: "승인 뒤 새 revision", candidate_store_corrupt: "승인 후보 저장소 손상", identity_not_verified: "명의 미확인",
@@ -104,6 +105,14 @@ export function submissionService(deps: SubmissionDeps) {
   /** Attempts found `submitting` after a restart that this process is re-reading for. */
   const recovering = new Set<string>();
   const background = new Set<Promise<unknown>>();
+  /**
+   * Set once the plugin stops: no new submission starts, no restart re-read begins, and a running
+   * re-read skips its remaining waits, so stopping is bounded by requests already in flight.
+   */
+  let stopping = false;
+  let wake!: () => void;
+  const stopped = new Promise<void>((resolve) => { wake = resolve; });
+  const pause = (ms: number) => Promise.race([sleep(ms), stopped]);
 
   function viewOf(events: LedgerEvent[], consume: ConsumeEvent): AttemptView {
     const outcome = outcomeOf(events, consume.attemptId);
@@ -146,7 +155,9 @@ export function submissionService(deps: SubmissionDeps) {
     let found: ReadbackFinding = "none";
     let reads = 0;
     for (const delay of SUBMISSION_POLICY.reconcileDelaysMs) {
-      await sleep(delay);
+      if (stopping) break;
+      await pause(delay);
+      if (stopping) break;
       reads += 1;
       const read = await readBack(market, snapshot);
       found = read.found;
@@ -220,8 +231,13 @@ export function submissionService(deps: SubmissionDeps) {
     }
   }
 
+  /** How far a locked submission got, so an unexpected error can be answered truthfully. */
+  type Progress = { entered: boolean; consume: ConsumeEvent | null };
+
   /** Steps 2 to 7, under the job and agent lock. `settle` is told the RPC result as soon as it is known. */
-  async function locked(input: Input, profile: SubmissionProfile, settle: (result: SubmitResult) => void): Promise<SubmitResult> {
+  async function locked(input: Input, profile: SubmissionProfile, progress: Progress, settle: (result: SubmitResult) => void): Promise<SubmitResult> {
+    progress.entered = true;
+    if (stopping) return refuse("submit_busy", STOPPING);
     const at = now();
     if (!Number.isFinite(at.getTime())) return refuse("clock_unknown", "현재 시각을 확인하지 못했습니다");
     const ledger = ledgerOf(input.handle);
@@ -236,7 +252,7 @@ export function submissionService(deps: SubmissionDeps) {
     const binding = profile.binding();
     const agentId = event.principal.agentId;
     const locking = unresolvedFor(read.events, event.jobId, agentId);
-    if (locking) return refuse("job_locked", `이 잡의 이전 제출 시도 ${locking.attemptId.slice(0, 8)}의 결과가 아직 확정되지 않아 새로 보내지 않습니다`);
+    if (locking) return refuse("job_locked", `이 잡의 이전 제출 시도 ${locking.attemptId.slice(0, 8)}이 결과 불명이거나 승인 내용과 맞는지 확인되지 않아 새로 보내지 않습니다. 시장 화면에서 확인하세요`);
     let record_: CandidateRecord | null;
     try { record_ = await new CandidateStore(root(input.handle), now).latest(event.jobId); }
     catch { return refuse("candidate_store_corrupt", "저장된 승인 후보를 검증하지 못했습니다. 파일은 그대로 두었습니다"); }
@@ -281,27 +297,55 @@ export function submissionService(deps: SubmissionDeps) {
     const existing = bidsOnJob(bids.bids, event.jobId);
     if (existing.length > 0) return refuse("duplicate_bid", `이 잡에 이미 내 입찰이 있습니다(${existing.map((row) => row.bidId ?? "bidId 없음").join(", ")})`);
 
-    // 6. Consume the approval and record `submitting`, synced, in the same ledger.
-    const consume: ConsumeEvent = {
-      schema: "bid-attempt-v1", kind: "consume", eventId: randomUUID(), approvalEventId: event.eventId, approvalId: event.approvalId,
-      revision: event.revision, payloadHash: event.payloadHash, jobId: event.jobId, attemptId: randomUUID(),
-      principal: { agentId, credentialBindingId: event.principal.credentialBindingId }, at: at.toISOString(), state: "submitting",
-      request: { method: "POST", url: bidUrl(event.jobId), contentType: BID_CONTENT_TYPE, bodySha256: sha256Text(candidate.wireBody) },
-    };
-    let written: { created: true } | { created: false; result: SubmitResult };
+    // 6. Consume the approval and record `submitting`, synced, in the same ledger. Everything above
+    // may have taken a while (job GET, every page of own bids), so the clock, the approval expiry,
+    // the job deadlines and the switch are read again here, under the ledger lock, right before.
+    const requestOf: ConsumeEvent["request"] = { method: "POST", url: bidUrl(event.jobId), contentType: BID_CONTENT_TYPE, bodySha256: sha256Text(candidate.wireBody) };
+    const consumeId = randomUUID();
+    let written: { created: true; consume: ConsumeEvent } | { created: false; result: SubmitResult };
     try {
-      written = await ledger.transact<typeof written>((events) => {
+      written = await ledger.transact<typeof written>(async (events) => {
         const already = consumeOf(events, event.eventId);
         if (already) return { event: null, value: { created: false, result: { status: "attempt", created: false, attempt: viewOf(events, already) } } };
         const other = unresolvedFor(events, event.jobId, agentId);
-        if (other) return { event: null, value: { created: false, result: refuse("job_locked", `이 잡의 이전 제출 시도 ${other.attemptId.slice(0, 8)}의 결과가 아직 확정되지 않았습니다`) } };
-        return { event: consume, value: { created: true } };
+        if (other) return { event: null, value: { created: false, result: refuse("job_locked", `이 잡의 이전 제출 시도 ${other.attemptId.slice(0, 8)}의 결과가 확인되지 않았습니다`) } };
+        const no = (result: SubmitResult) => ({ event: null, value: { created: false as const, result } });
+        if (stopping) return no(refuse("submit_busy", STOPPING));
+        const t = now();
+        if (!Number.isFinite(t.getTime())) return no(refuse("clock_unknown", "현재 시각을 확인하지 못했습니다"));
+        if (t.getTime() >= Date.parse(event.expiresAt)) return no(refuse("approval_expired", `확인하는 동안 승인이 ${event.expiresAt}에 만료되었습니다. 다시 승인하세요`));
+        const deadline = expiryOf(t, preview);
+        if (!deadline.ok) return no(refuse(deadline.code, deadline.detail));
+        let gate: WriteGate;
+        try { gate = await deps.gate(); } catch { gate = { mode: "off", reason: "settings_unreadable" }; }
+        if (gate.mode !== "pilot") return no({ status: "writes_disabled", reason: gate.reason });
+        if (gate.pilotJobId !== event.jobId) return no(refuse("pilot_job_mismatch", "확인하는 동안 파일럿 잡 설정이 바뀌어 보내지 않습니다"));
+        const consume: ConsumeEvent = {
+          schema: "bid-attempt-v1", kind: "consume", eventId: consumeId, approvalEventId: event.eventId, approvalId: event.approvalId,
+          revision: event.revision, payloadHash: event.payloadHash, jobId: event.jobId, attemptId: randomUUID(),
+          principal: { agentId, credentialBindingId: event.principal.credentialBindingId }, at: t.toISOString(), state: "submitting", request: requestOf,
+        };
+        return { event: consume, value: { created: true, consume } };
       });
     } catch (error) {
       if (error instanceof LedgerCorrupt) return refuse("ledger_corrupt", `승인 원장 ${error.line}번째 줄을 읽지 못했습니다. 아무것도 보내지 않았습니다`);
-      return refuse("ledger_write_failed", "승인 원장에 제출 시작을 기록하지 못해 보내지 않았습니다. 기존 기록은 그대로입니다");
+      // The line may have landed although a later step failed (the directory sync after the rename):
+      // read back. A consume that is there is the attempt; it is never posted from here, so it stays
+      // `submitting` and is only ever re-read.
+      let after: LedgerEvent[] | null = null;
+      try { after = await ledger.read(); } catch { after = null; }
+      const landed = after?.find((candidate): candidate is ConsumeEvent => candidate.kind === "consume" && candidate.eventId === consumeId) ?? null;
+      if (after && landed) {
+        progress.consume = landed;
+        return { status: "attempt", created: true, attempt: viewOf(after, landed) };
+      }
+      return refuse("ledger_write_failed", after
+        ? "승인 원장에 제출 시작을 기록하지 못해 보내지 않았습니다. 기존 기록은 그대로입니다"
+        : "승인 원장에 제출 시작을 기록했는지 확인하지 못해 보내지 않았습니다. 상태 새로고침으로 확인하세요");
     }
     if (!written.created) return written.result;
+    const { consume } = written;
+    progress.consume = consume;
 
     // 7. One POST.
     active.add(consume.attemptId);
@@ -348,10 +392,20 @@ export function submissionService(deps: SubmissionDeps) {
     // 1. The durable lock on job and agent; a live holder refuses at once instead of waiting.
     let resolve!: (result: SubmitResult) => void;
     const answered = new Promise<SubmitResult>((done) => { resolve = done; });
-    const work = lockOf(input.handle, event.jobId, event.principal.agentId).locked(() => locked(input, profile, resolve))
-      .then(resolve, (error: unknown) => resolve(isCode(error, "EEXIST")
-        ? refuse("submit_busy", "같은 잡의 다른 제출이나 결과 확인이 진행 중입니다. 잠시 뒤 상태를 확인하세요")
-        : refuse("ledger_write_failed", "제출 잠금을 만들지 못해 보내지 않았습니다")));
+    const progress: Progress = { entered: false, consume: null };
+    let finished: SubmitResult | null = null;
+    const work = lockOf(input.handle, event.jobId, event.principal.agentId)
+      .locked(async () => { finished = await locked(input, profile, progress, resolve); return finished; })
+      .then(resolve, async (error: unknown) => {
+        // The submission itself ended (only releasing the lock failed): its answer stands.
+        if (finished) return resolve(finished);
+        // Past the consume write the attempt exists: show it, never a refusal that says nothing was sent.
+        if (progress.consume) return resolve({ status: "attempt", created: true, attempt: await currentView(input.handle, progress.consume) });
+        if (progress.entered) return resolve(refuse("precheck_failed", "보내기 전 확인 중 예상하지 못한 오류가 나서 보내지 않았습니다"));
+        resolve(isCode(error, "EEXIST")
+          ? refuse("submit_busy", "같은 잡의 다른 제출이나 결과 확인이 진행 중입니다. 잠시 뒤 상태를 확인하세요")
+          : refuse("lock_failed", "제출 잠금을 만들지 못해 보내지 않았습니다"));
+      });
     background.add(work);
     void work.finally(() => background.delete(work));
     return answered;
@@ -363,6 +417,7 @@ export function submissionService(deps: SubmissionDeps) {
     let gate: WriteGate;
     try { gate = await deps.gate(); } catch { gate = { mode: "off", reason: "settings_unreadable" }; }
     if (gate.mode !== "pilot") return { status: "writes_disabled", reason: gate.reason };
+    if (stopping) return refuse("submit_busy", STOPPING);
     const key = `${input.handle}\u0000${input.eventId}`;
     const running = pending.get(key);
     if (running) return running.then((result) => result.status === "attempt" ? { ...result, created: false } : result);
@@ -376,7 +431,7 @@ export function submissionService(deps: SubmissionDeps) {
    * only ever re-read, under the same lock, and never posted again.
    */
   function recover(handle: string, profile: SubmissionProfile, consume: ConsumeEvent): void {
-    if (active.has(consume.attemptId) || recovering.has(consume.attemptId)) return;
+    if (stopping || active.has(consume.attemptId) || recovering.has(consume.attemptId)) return;
     recovering.add(consume.attemptId);
     const work = lockOf(handle, consume.jobId, consume.principal.agentId).locked(async () => {
       const read = await ledgerOf(handle).read();
@@ -406,5 +461,12 @@ export function submissionService(deps: SubmissionDeps) {
     while (background.size > 0) await Promise.allSettled([...background]);
   }
 
-  return { submit, attempt, drain };
+  /** Stops starting new work, cuts re-read waits short and waits for what is already in flight. */
+  async function stop(): Promise<void> {
+    stopping = true;
+    wake();
+    await drain();
+  }
+
+  return { submit, attempt, drain, stop };
 }

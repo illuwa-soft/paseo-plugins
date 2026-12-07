@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { expiryBases } from "../../shared/approval";
-import { attemptStates, comparison, marketErrorView, outcomeBases, readbackFindings } from "../../shared/submission";
+import { attemptStates, bidIdSchema, comparison, marketErrorView, outcomeBases, readbackFindings } from "../../shared/submission";
 import { StateStore } from "../state";
 
 /** The ledger file inside a profile's ledger directory. */
@@ -92,7 +92,7 @@ export const outcomeEvent = z.object({
   basis: z.enum(outcomeBases),
   httpStatus: z.number().int().nullable(),
   marketError: marketErrorView.nullable(),
-  bidId: z.string().max(256).nullable(),
+  bidId: bidIdSchema.nullable(),
   comparisons: z.array(comparison),
   reconcile: z.object({ reads: z.number().int().min(0), found: z.enum(readbackFindings) }).strict().nullable(),
 }).strict();
@@ -131,8 +131,11 @@ function parse(raw: string): LedgerEvent[] {
   });
 }
 
-/** Test seam: runs after the new file is written and synced, before it replaces the ledger. */
-export interface LedgerHooks { beforeCommit?(): Promise<void> }
+/**
+ * Test seams: `beforeCommit` runs after the new file is written and synced, before it replaces the
+ * ledger; `afterRename` runs after it replaced the ledger, before the directory is synced.
+ */
+export interface LedgerHooks { beforeCommit?(): Promise<void>; afterRename?(): Promise<void> }
 
 /**
  * A profile's append-only approval ledger (JSONL) in plugin-data. Appends run under the same
@@ -157,12 +160,13 @@ export class ApprovalLedger {
   /**
    * Reads the events under the lock and lets `decide` return an event to append, or none. The
    * decision and the append happen under one lock, so two callers cannot both append for the same state.
+   * `decide` may be async; whatever it awaits runs under the lock too.
    */
-  async transact<T>(decide: (events: LedgerEvent[]) => { event: LedgerEvent | null; value: T }): Promise<T> {
+  async transact<T>(decide: (events: LedgerEvent[]) => { event: LedgerEvent | null; value: T } | Promise<{ event: LedgerEvent | null; value: T }>): Promise<T> {
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     const action = async () => {
       const raw = await this.raw();
-      const { event, value } = decide(parse(raw));
+      const { event, value } = await decide(parse(raw));
       if (event) await this.commit(raw + `${JSON.stringify(ledgerEvent.parse(event))}\n`);
       return value;
     };
@@ -183,6 +187,7 @@ export class ApprovalLedger {
       try { await file.writeFile(text); await file.sync(); } finally { await file.close(); }
       await this.hooks.beforeCommit?.();
       await rename(temporary, this.file);
+      await this.hooks.afterRename?.();
       const directory = await open(this.root, "r");
       try { await directory.sync(); } finally { await directory.close(); }
     } finally { await rm(temporary, { force: true }); }

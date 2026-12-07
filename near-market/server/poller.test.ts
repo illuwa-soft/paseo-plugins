@@ -243,7 +243,8 @@ it("submits an active assignment promptly after its worker turn ends and coalesc
       expect(s.poller.status().nextPollAt! - Date.now()).toBeGreaterThan(10_000);
     });
     expect(s.market.assignments).toHaveBeenCalledOnce();
-    expect((await s.state()).rows[pendingId].phase).toBe("submitted");
+    // The row is saved as submitted after market.submit returns, so wait for that write too.
+    await vi.waitFor(async () => expect((await s.state()).rows[pendingId].phase).toBe("submitted"));
   } finally { await s.cleanup(); }
 });
 

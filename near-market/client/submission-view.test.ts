@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { ApprovalView } from "../shared/approval";
 import { attemptStates, submitRefusalCodes, type AttemptView } from "../shared/submission";
 import {
-  attemptLines, attemptReadLines, attemptStateLabel, attemptTone, canSubmit, SUBMIT_NOTE, submitLines, submitRefusalLabel, submitRequestOf,
+  attemptLines, attemptMeaning, attemptReadLines, attemptStateLabel, attemptTone, canSubmit, SUBMIT_NOTE, submitLines, submitRefusalLabel, submitRequestOf,
 } from "./submission-view";
 
 const T0 = Date.parse("2026-12-07T01:00:00.000Z");
@@ -58,7 +58,7 @@ describe("bid submission view (#78)", () => {
       { text: "근거 내 입찰 목록 재확인 · HTTP 응답 없음 · 오류 코드 internal · requestId req-1", tone: "foregroundMuted" },
       { text: "내 입찰 목록: 다름 금액 · 없음 SLA", tone: "statusDanger" },
       { text: "내 입찰 목록 재확인 3/3회 · 입찰 없음", tone: "foregroundMuted" },
-      { text: "이 잡은 결과가 확정될 때까지 새 제출이 막혀 있습니다.", tone: "statusWarning" },
+      { text: "이 잡은 새 제출이 막혀 있습니다. 시장 화면에서 결과를 확인하세요.", tone: "statusWarning" },
     ]);
     // A fresh `submitting` attempt has no answer yet, so no answer line.
     const submitting = attemptLines({ ...attempt, state: "submitting", basis: null, httpStatus: null, bidId: null, comparisons: [], locked: true });
@@ -80,6 +80,18 @@ describe("bid submission view (#78)", () => {
     expect(submitLines({ status: "attempt", created: false, attempt })[0]).toEqual({
       text: "이 승인은 이미 제출 시도에 쓰였습니다. 같은 시도를 보여 주며 다시 보내지 않았습니다.", tone: "foregroundMuted",
     });
+  });
+
+  it("never says an existing match was not sent: it always follows this attempt's POST", () => {
+    for (const basis of ["response", "conflict_readback", "reconcile", "restart"] as const) {
+      const text = attemptMeaning({ state: "existing_match", basis });
+      expect(text).not.toContain("새로 보내지 않았습니다");
+      expect(text).toContain("다시 보내지 않습니다");
+    }
+    expect(attemptMeaning({ state: "existing_match", basis: "conflict_readback" })).toContain("409");
+    expect(attemptMeaning({ state: "existing_match", basis: "reconcile" })).toContain("불분명");
+    expect(attemptMeaning({ state: "existing_match", basis: "restart" })).toContain("재시작");
+    expect(attemptMeaning({ state: "sent_unverified", basis: "response" })).toContain("새 제출을 막습니다");
   });
 
   it("words the attempt reads", () => {

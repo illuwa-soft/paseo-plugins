@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agrees, bidsOnJob, classify, compareBid, findingOf, settledBy, type BidSnapshot } from "./compare";
+import { agrees, bidRowOf, bidsOnJob, classify, compareBid, findingOf, settledBy, type BidSnapshot } from "./compare";
 
 const snapshot: BidSnapshot = {
   jobId: "job-1", agentId: "agent-1", amount: "30", proposal: "제안\r\n  끝 ", slaSeconds: 86_400, verifiableOffered: false, validUntil: null,
@@ -28,6 +28,15 @@ describe("compareBid", () => {
     expect(agrees(compareBid(bid({ proposal: undefined }), snapshot, "response"))).toBe(false);
     expect(agrees(compareBid(bid({ slaSeconds: 3600 }), snapshot, "response"))).toBe(false);
     expect(agrees(compareBid(bid({ bidderAgentId: "agent-2" }), snapshot, "response"))).toBe(false);
+  });
+
+  it("treats a bid id the ledger would not store (over 256 characters, not a plain token) as missing", () => {
+    expect(bidRowOf(bid({ bidId: "b".repeat(256) })).bidId).toBe("b".repeat(256));
+    expect(bidRowOf(bid({ bidId: "b".repeat(257) })).bidId).toBeUndefined();
+    for (const bad of ["", " bid-1", "bid 1", "bid-1\n", "-bid", "<script>", "bid/1"]) expect(bidRowOf(bid({ bidId: bad })).bidId).toBeUndefined();
+    expect(bidRowOf(bid({ bidId: "0f3a.b_c:d-e" })).bidId).toBe("0f3a.b_c:d-e");
+    expect(classify({ status: 201, text: JSON.stringify(bid({ bidId: "x".repeat(300) })) }, snapshot)).toMatchObject({ kind: "created", bidId: null });
+    expect(agrees(compareBid(bidRowOf(bid({ bidId: "x".repeat(300) })), snapshot, "response"))).toBe(false);
   });
 
   it("compares validUntil as an instant only when the approved body carries one", () => {

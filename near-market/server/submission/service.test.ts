@@ -36,9 +36,17 @@ beforeEach(async () => {
   realFetch.mockClear();
   vi.stubGlobal("fetch", realFetch);
 });
+/** Every fake market and service a test made, to check the one-POST-per-consume invariant after it. */
+const made: { posts: () => unknown[]; services: { drain(): Promise<void> }[] }[] = [];
 afterEach(async () => {
   // Not one request ever reached the global fetch, so nothing could reach market.near.ai.
   expect(realFetch).not.toHaveBeenCalled();
+  // Never more POSTs than consume events: each approval event allows one attempt and one POST.
+  for (const entry of made.splice(0)) {
+    for (const service of entry.services) await service.drain();
+    const consumes = (await ledgerText()).split("\n").filter((line) => line.includes('"kind":"consume"')).length;
+    expect(entry.posts().length).toBeLessThanOrEqual(consumes);
+  }
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   await rm(home, { recursive: true, force: true });
@@ -98,7 +106,11 @@ const bidOf = (patch: Record<string, unknown> = {}) => ({
  * list unless told otherwise. Every request is recorded.
  */
 function bidMarket(initial: Record<string, unknown>) {
-  const state = { job: initial, bids: [] as Record<string, unknown>[], posts: [] as Reply[], listAfterPost: true, bidsFail: false, onPost: () => {} };
+  const state = {
+    job: initial, bids: [] as Record<string, unknown>[], posts: [] as Reply[], listAfterPost: true, bidsFail: false, onPost: () => {},
+    /** Runs on every GET, before it is answered: lets a test move the clock or the switch mid-check. */
+    onGet: (_url: string) => {},
+  };
   const calls: { method: string; url: string; body: unknown; headers: Record<string, string>; redirect: string | undefined }[] = [];
   const request = (async (url: string | URL | Request, init?: RequestInit) => {
     const target = String(url);
@@ -110,6 +122,7 @@ function bidMarket(initial: Record<string, unknown>) {
       if (reply.status === 201 && state.listAfterPost) state.bids.push(reply.body as Record<string, unknown>);
       return new Response(typeof reply.body === "string" ? reply.body : JSON.stringify(reply.body), { status: reply.status });
     }
+    state.onGet(target);
     if (target.startsWith(`${MARKET_API_BASE}agents/me/bids`)) {
       if (state.bidsFail) return new Response("{}", { status: 503 });
       const offset = Number(new URL(target).searchParams.get("offset"));
@@ -120,7 +133,7 @@ function bidMarket(initial: Record<string, unknown>) {
   return { state, request, calls, posts: () => calls.filter((call) => call.method !== "GET") };
 }
 
-async function setup(options: { failCommit?: () => boolean } = {}) {
+async function setup(options: { failCommit?: () => boolean; failAfterRename?: () => boolean } = {}) {
   const board = fakeMarket([{ body: { jobs: [job(1), job(2), job(3)] } }, { body: { jobs: [] } }]);
   const values: Settings = configSchema.parse({ enabled: false, handle });
   const economicsValues = economicsSchema.parse({ hourlyRate: "20", costTableVersion: "t1" });
@@ -163,17 +176,26 @@ async function setup(options: { failCommit?: () => boolean } = {}) {
     gate: PILOT as WriteGate,
     workload: { complete: true, reason: null, items: [{ kind: "bid", ref: "bid-old", jobId: "job-old" }] } as Workload,
     netLow: "12.5" as string | null,
+    researchFails: false,
   };
   const clock = { at: T0 };
   const sleeps: number[] = [];
-  const waits = { onSleep: (_count: number) => {} };
-  const registered = async (name: string, claimKey: string) => confirmedCapacity(await research.registered(name, claimKey), live.netLow);
-  const hooks = { beforeCommit: async () => { if (options.failCommit?.()) throw new Error("disk full"); } };
+  const waits = { onSleep: (_count: number): void | Promise<void> => {} };
+  const registered = async (name: string, claimKey: string) => {
+    if (live.researchFails) throw new Error("research store unreadable");
+    return confirmedCapacity(await research.registered(name, claimKey), live.netLow);
+  };
+  const hooks = {
+    beforeCommit: async () => { if (options.failCommit?.()) throw new Error("disk full"); },
+    afterRename: async () => { if (options.failAfterRename?.()) throw new Error("directory sync failed"); },
+  };
   const approvals = approvalService({
     async profile(name) { return name === handle ? { binding: () => live.binding, market: async () => new MarketClient(live.token, market.request) } : null; },
     research: registered, now: () => new Date(clock.at), ledgerHooks: hooks,
   });
-  const make = () => submissionService({
+  const services: { drain(): Promise<void> }[] = [];
+  made.push({ posts: () => market.posts(), services });
+  const make = () => { const service = submissionService({
     gate: async () => live.gate,
     async profile(name) {
       if (name !== handle) return null;
@@ -185,8 +207,8 @@ async function setup(options: { failCommit?: () => boolean } = {}) {
       };
     },
     research: registered, now: () => new Date(clock.at), ledgerHooks: hooks,
-    sleep: async (ms) => { sleeps.push(ms); waits.onSleep(sleeps.length); },
-  });
+    sleep: async (ms) => { sleeps.push(ms); await waits.onSleep(sleeps.length); },
+  }); services.push(service); return service; };
   return { approvals, service: make(), restart: make, market, live, clock, sleeps, waits, claimKey: context.claimKey };
 }
 
@@ -365,7 +387,9 @@ describe("market.bid.submit", () => {
     const result = await context.service.submit(input);
     expect(result).toMatchObject({ attempt: { state: "sent_unverified", httpStatus: 201, bidId: "bid-new" } });
     const fields = result.status === "attempt" ? result.attempt.comparisons[0]!.fields : [];
-    expect(fields.find(({ field }) => field === "amount")).toEqual({ field: "amount", result: "mismatch" });  });
+    expect(fields.find(({ field }) => field === "amount")).toEqual({ field: "amount", result: "mismatch" });
+    expect(context.market.posts()).toHaveLength(1);
+  });
 
   it("keeps a 201 the re-read does not show unverified, though its amount matches numerically", async () => {
     const second = await setup();
@@ -373,6 +397,31 @@ describe("market.bid.submit", () => {
     second.market.state.listAfterPost = false;
     second.market.state.posts = [{ status: 201, body: bidOf({ amount: "30.00" }) }];
     expect(await second.service.submit(again)).toMatchObject({ attempt: { state: "sent_unverified" } });
+    expect(second.market.posts()).toHaveLength(1);
+  });
+
+  it("marks a 201 whose answer leaves out the proposal as sent but unverified", async () => {
+    const context = await setup();
+    const input = await approved(context);
+    const { proposal: _left, ...withoutProposal } = bidOf();
+    context.market.state.posts = [{ status: 201, body: withoutProposal }];
+    const result = await context.service.submit(input);
+    expect(result).toMatchObject({ attempt: { state: "sent_unverified", httpStatus: 201, bidId: "bid-new", locked: true } });
+    const fields = result.status === "attempt" ? result.attempt.comparisons[0]!.fields : [];
+    expect(fields.find(({ field }) => field === "proposal")).toEqual({ field: "proposal", result: "missing" });
+    expect(context.market.posts()).toHaveLength(1);
+  });
+
+  it("locks the job after a sent but unverified bid: a new approval of it sends nothing", async () => {
+    const context = await setup();
+    const input = await approved(context);
+    // The re-read does not show the bid, so the duplicate check alone would not stop a second POST.
+    context.market.state.listAfterPost = false;
+    expect(await context.service.submit(input)).toMatchObject({ attempt: { state: "sent_unverified", locked: true } });
+    const next = await approved(context);
+    expect(next.eventId).not.toBe(input.eventId);
+    expect(await context.service.submit(next)).toMatchObject({ status: "refused", reasons: [{ code: "job_locked" }] });
+    expect(context.market.posts()).toHaveLength(1);
   });
 
   it("settles a 409 by re-reading the agent's own bids", async () => {
@@ -395,6 +444,23 @@ describe("market.bid.submit", () => {
     other.market.state.posts = [{ status: 409, body: { code: "bid_exists" } }];
     other.market.state.onPost = () => { other.market.state.bids = [bidOf({ bidId: "bid-other", proposal: "다른 제안" })]; };
     expect(await other.service.submit(second)).toMatchObject({ attempt: { state: "conflict", bidId: "bid-other" } });
+    expect(other.market.posts()).toHaveLength(1);
+  });
+
+  it("keeps a 409 unknown when the re-read shows no bid, and only re-reads after it", async () => {
+    const context = await setup();
+    const input = await approved(context);
+    context.market.state.listAfterPost = false;
+    context.market.state.posts = [{ status: 409, body: { error: { code: "bid_exists" }, requestId: "req-2" } }];
+    expect(await context.service.submit(input)).toMatchObject({ attempt: {
+      state: "unknown_submission", basis: "conflict_readback", httpStatus: 409, marketError: { code: "bid_exists", requestId: "req-2" },
+      reconcile: { reads: 0, found: "none" }, locked: true,
+    } });
+    await context.service.drain();
+    expect(await context.service.attempt({ handle, approvalId: input.approvalId })).toMatchObject({ attempt: {
+      state: "unknown_submission", basis: "reconcile", reconcile: { reads: 3, found: "none" }, locked: true,
+    } });
+    expect(context.market.posts()).toHaveLength(1);
   });
 
   it("keeps an unclear answer unknown and locked, re-reads at 1, 5 and 15 seconds, and never sends again", async () => {
@@ -440,6 +506,19 @@ describe("market.bid.submit", () => {
     context.market.state.posts = [{ status: 400, body: { error: { code: "invalid_amount", message: "amount too low for agent aat_x" }, requestId: "req-9" } }];
     expect(await context.service.submit(input)).toMatchObject({ attempt: { state: "rejected", httpStatus: 400, marketError: { code: "invalid_amount", requestId: "req-9" }, locked: false } });
     expect(await ledgerText()).not.toContain("amount too low");
+    expect(context.market.posts()).toHaveLength(1);
+  });
+
+  it.each([400, 401, 403, 404])("records a %i with a market error code as rejected, after one POST", async (status) => {
+    const context = await setup();
+    const input = await approved(context);
+    context.market.state.listAfterPost = false;
+    context.market.state.posts = [{ status, body: { error: { code: `code_${status}` }, requestId: `req-${status}` } }];
+    expect(await context.service.submit(input)).toMatchObject({ attempt: {
+      state: "rejected", basis: "response", httpStatus: status, marketError: { code: `code_${status}`, requestId: `req-${status}` }, locked: false,
+    } });
+    expect(context.sleeps).toEqual([]);
+    expect(context.market.posts()).toHaveLength(1);
   });
 
   it("keeps a refusal status without a market error code unknown, since it may not come from the market", async () => {
@@ -472,6 +551,93 @@ describe("market.bid.submit", () => {
     expect(await restarted.attempt({ handle, approvalId: input.approvalId })).toMatchObject({ attempt: {
       attemptId: consume.attemptId, state: "existing_match", basis: "restart", bidId: "bid-sent", reconcile: { reads: 1, found: "match" },
     } });
+    expect(context.market.posts()).toHaveLength(0);
+  });
+
+  it("refuses and writes nothing when the approval expires while the checks run", async () => {
+    const context = await setup();
+    const input = await approved(context);
+    // The own-bid pages are read last; by then the 10-minute approval has run out.
+    context.market.state.onGet = (url) => { if (url.includes("agents/me/bids")) context.clock.at = T0 + 10 * MINUTE; };
+    expect(await context.service.submit(input)).toMatchObject({ status: "refused", reasons: [{ code: "approval_expired" }] });
+    expect(context.market.posts()).toHaveLength(0);
+    expect((await ledgerKinds()).map((event) => event.kind)).toEqual(["approval"]);
+  });
+
+  it("reads the switch again right before the consume: turned off or moved mid-check, nothing is written or sent", async () => {
+    const context = await setup();
+    const input = await approved(context);
+    context.market.state.onGet = (url) => { if (url.includes("agents/me/bids")) context.live.gate = writeGateOf({ status: "ready", values: {} }); };
+    expect(await context.service.submit(input)).toEqual({ status: "writes_disabled", reason: "default_off" });
+    context.live.gate = PILOT;
+    context.market.state.onGet = (url) => { if (url.includes("agents/me/bids")) context.live.gate = { mode: "pilot", pilotJobId: "another-job" }; };
+    expect(await context.service.submit(input)).toMatchObject({ status: "refused", reasons: [{ code: "pilot_job_mismatch" }] });
+    expect(context.market.posts()).toHaveLength(0);
+    expect((await ledgerKinds()).map((event) => event.kind)).toEqual(["approval"]);
+  });
+
+  it("shows the attempt, and sends nothing, when the consume landed but the directory sync failed", async () => {
+    let fail = false;
+    const context = await setup({ failAfterRename: () => fail });
+    const input = await approved(context);
+    fail = true;
+    const result = await context.service.submit(input);
+    expect(result).toMatchObject({ status: "attempt", created: true, attempt: { state: "submitting", locked: true } });
+    expect(JSON.stringify(result)).not.toContain("기존 기록은 그대로");
+    expect((await ledgerKinds()).map((event) => event.kind)).toEqual(["approval", "consume"]);
+    fail = false;
+    expect(await context.service.submit(input)).toMatchObject({ status: "attempt", created: false });
+    expect(context.market.posts()).toHaveLength(0);
+  });
+
+  it("tells an unexpected error before the consume from a lock that could not be made", async () => {
+    const context = await setup();
+    const input = await approved(context);
+    context.live.researchFails = true;
+    expect(await context.service.submit(input)).toMatchObject({ status: "refused", reasons: [{ code: "precheck_failed" }] });
+    context.live.researchFails = false;
+    // A file where the lock directory goes: the lock itself cannot be made.
+    await rm(join(approvalRoot(handle), "submit-locks"), { recursive: true, force: true });
+    await writeFile(join(approvalRoot(handle), "submit-locks"), "");
+    expect(await context.service.submit(input)).toMatchObject({ status: "refused", reasons: [{ code: "lock_failed" }] });
+    expect(context.market.posts()).toHaveLength(0);
+    expect((await ledgerKinds()).map((event) => event.kind)).toEqual(["approval"]);
+  });
+
+  it("stops promptly: no new submission, re-read waits cut short, and no restart re-read", async () => {
+    const context = await setup();
+    const input = await approved(context);
+    context.market.state.posts = [new TypeError("fetch failed")];
+    context.market.state.listAfterPost = false;
+    // A wait that would never end on its own.
+    context.waits.onSleep = () => new Promise<void>(() => {});
+    expect(await context.service.submit(input)).toMatchObject({ attempt: { state: "unknown_submission", locked: true } });
+    await context.service.stop();
+    expect(context.sleeps).toEqual([1_000]);
+    expect(await context.service.attempt({ handle, approvalId: input.approvalId })).toMatchObject({ attempt: {
+      state: "unknown_submission", reconcile: { reads: 0, found: "none" }, active: false,
+    } });
+    const next = await approved(context);
+    expect(await context.service.submit(next)).toMatchObject({ status: "refused", reasons: [{ code: "submit_busy" }] });
+    expect(context.market.posts()).toHaveLength(1);
+  });
+
+  it("does not start a restart re-read once stopping", async () => {
+    const context = await setup();
+    const input = await approved(context);
+    const consume: ConsumeEvent = {
+      schema: "bid-attempt-v1", kind: "consume", eventId: "33333333-3333-4333-8333-333333333333", approvalEventId: input.eventId,
+      approvalId: input.approvalId, revision: input.revision, payloadHash: input.payloadHash, jobId, attemptId: "44444444-4444-4444-8444-444444444444",
+      principal: { agentId: AGENT, credentialBindingId: verified.credentialBindingId }, at: iso(0), state: "submitting",
+      request: { method: "POST", url: BID_URL, contentType: "application/json", bodySha256: sha256Text(await storedWireBody()) },
+    };
+    await new ApprovalLedger(join(approvalRoot(handle), "ledger")).transact(() => ({ event: consume, value: null }));
+    const restarted = context.restart();
+    await restarted.stop();
+    expect(await restarted.attempt({ handle, approvalId: input.approvalId })).toMatchObject({ attempt: { state: "submitting", active: false } });
+    await restarted.drain();
+    expect(await restarted.attempt({ handle, approvalId: input.approvalId })).toMatchObject({ attempt: { state: "submitting" } });
+    expect(context.market.calls.filter((call) => call.url.includes("agents/me/bids"))).toHaveLength(0);
     expect(context.market.posts()).toHaveLength(0);
   });
 

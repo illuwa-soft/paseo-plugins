@@ -117,7 +117,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(readBidAttempt, (input) => submission.attempt(input));
   return async () => {
     recommendations.stop();
-    await submission.drain();
+    await submission.stop();
     await runtime.stop();
     await webhook.stop();
   };

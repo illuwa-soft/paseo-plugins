@@ -31,16 +31,32 @@ const stateTones: Record<AttemptState, Line["tone"]> = {
 };
 export function attemptTone(state: AttemptState): Line["tone"] { return stateTones[state]; }
 
-/** What each state means for the operator, and what to do next. */
-const stateMeanings: Record<AttemptState, string> = {
+/** What each state means for the operator, and what to do next; `existing_match` depends on its basis. */
+const stateMeanings: Record<Exclude<AttemptState, "existing_match">, string> = {
   submitting: "보내기 직전에 원장에 기록했습니다. 시장 응답을 기다리거나, 재시작 뒤라면 내 입찰 목록만 다시 읽습니다. 다시 보내지 않습니다.",
   confirmed_submitted: "응답과 내 입찰 목록 모두에서 승인한 금액·제안서와 같은 입찰을 확인했습니다.",
-  sent_unverified: "시장이 201로 받았지만 응답이나 내 입찰 목록에서 승인 내용과 같다고 확인하지 못했습니다. 시장 화면에서 직접 확인하세요.",
-  existing_match: "이미 같은 잡에 승인 내용과 같은 내 입찰이 있습니다. 새로 보내지 않았습니다.",
+  sent_unverified: "시장이 201로 받았지만 응답이나 내 입찰 목록에서 승인 내용과 같다고 확인하지 못했습니다. 이 잡의 새 제출을 막습니다. 시장 화면에서 직접 확인하세요.",
   conflict: "같은 잡에 승인 내용과 다른 내 입찰이 있습니다. 시장 화면에서 직접 확인하세요.",
   rejected: "시장이 오류 코드와 함께 거절했습니다. 입찰은 만들어지지 않았습니다.",
   unknown_submission: "시장에 닿았는지 알 수 없습니다. 다시 보내지 않으며, 확정될 때까지 이 잡의 새 제출을 막습니다. 시장 화면에서 직접 확인하세요.",
 };
+
+/**
+ * An existing match always follows the one POST of this attempt (or, after a restart, possibly
+ * one): it says the agent's own bid now matches the approval, not that nothing was sent.
+ */
+const existingMatchMeanings: Record<OutcomeBasis, string> = {
+  response: "내 입찰 목록에 승인 내용과 같은 입찰이 있습니다. 이 시도의 POST는 한 번 보냈고 다시 보내지 않습니다.",
+  conflict_readback: "이 시도의 POST에 시장이 409(이미 입찰 있음)로 답했고, 내 입찰 목록에 승인 내용과 같은 입찰이 있습니다. 다시 보내지 않습니다.",
+  reconcile: "응답이 불분명했던 이 시도의 POST 뒤 내 입찰 목록에서 승인 내용과 같은 입찰을 찾았습니다. 다시 보내지 않습니다.",
+  restart: "재시작 전에 보냈을 수 있는 이 시도의 POST 뒤 내 입찰 목록에서 승인 내용과 같은 입찰을 찾았습니다. 다시 보내지 않습니다.",
+};
+
+/** The meaning line of an attempt. */
+export function attemptMeaning(view: Pick<AttemptView, "state" | "basis">): string {
+  if (view.state === "existing_match") return existingMatchMeanings[view.basis ?? "response"];
+  return stateMeanings[view.state];
+}
 
 const basisLabels: Record<OutcomeBasis, string> = {
   response: "POST 응답",
@@ -61,7 +77,7 @@ const utcSecond = (at: string) => `${new Date(at).toISOString().slice(0, 19).rep
 export function attemptLines(view: AttemptView): Line[] {
   const lines: Line[] = [
     { text: `제출 상태: ${attemptStateLabel(view.state)}${view.active ? " · 확인 진행 중" : ""}`, tone: attemptTone(view.state) },
-    { text: stateMeanings[view.state], tone: "foregroundMuted" },
+    { text: attemptMeaning(view), tone: "foregroundMuted" },
     { text: `시도 ${view.attemptId.slice(0, 8)} · r${view.revision} · 시작 ${utcSecond(view.startedAt)} · 갱신 ${utcSecond(view.updatedAt)}`, tone: "foregroundMuted" },
     { text: `요청 ${view.request.method} ${view.request.url} · ${view.request.contentType} · 본문 SHA-256 ${view.request.bodySha256.slice(0, 12)}…`, tone: "foregroundMuted" },
   ];
@@ -85,7 +101,7 @@ export function attemptLines(view: AttemptView): Line[] {
     const total = SUBMISSION_POLICY.reconcileDelaysMs.length;
     lines.push({ text: `내 입찰 목록 재확인 ${view.reconcile.reads}/${total}회 · ${findingLabels[view.reconcile.found]}`, tone: "foregroundMuted" });
   }
-  if (view.locked) lines.push({ text: "이 잡은 결과가 확정될 때까지 새 제출이 막혀 있습니다.", tone: "statusWarning" });
+  if (view.locked) lines.push({ text: "이 잡은 새 제출이 막혀 있습니다. 시장 화면에서 결과를 확인하세요.", tone: "statusWarning" });
   return lines;
 }
 
@@ -97,7 +113,7 @@ const refusalLabels: Record<SubmitRefusalCode, string> = {
   approval_stale: "승인 무효(stale)",
   approval_expired: "승인 만료",
   submit_busy: "같은 잡의 제출·확인 진행 중",
-  job_locked: "이전 제출 결과 미확정",
+  job_locked: "이전 제출 결과 미확인",
   candidate_store_corrupt: "저장된 승인 후보 파일 손상",
   credential_changed: "키·명의 변경",
   payload_changed: "승인 내용 변경",
@@ -116,6 +132,8 @@ const refusalLabels: Record<SubmitRefusalCode, string> = {
   ledger_corrupt: "승인 원장 손상",
   ledger_write_failed: "승인 원장 기록 실패",
   clock_unknown: "시각 확인 불가",
+  lock_failed: "제출 잠금 생성 실패",
+  precheck_failed: "보내기 전 확인 중 오류",
 };
 export function submitRefusalLabel(code: SubmitRefusalCode): string { return refusalLabels[code]; }
 
