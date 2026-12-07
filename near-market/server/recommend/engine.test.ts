@@ -133,7 +133,8 @@ describe("#65 hypothetical cases with operator inputs (#73)", () => {
   const idOf = (index: number) => String(job(index).jobId);
   const inputs: OperatorInputs = {
     revision: "3",
-    myself: { commitments: [{ id: "m1", label: "Myself 진행 중 잡", hours: "2", containerUnits: null }], complete: true, confirmedAt: "2026-12-06T12:00:00Z" },
+    // Explicitly no containers: null would be an unknown usage and hold the capacity gate.
+    myself: { commitments: [{ id: "m1", label: "Myself 진행 중 잡", hours: "2", containerUnits: "0" }], complete: true, confirmedAt: "2026-12-06T12:00:00Z" },
     jobs: {
       [idOf(ids.normal)]: common({ competition: { count: 1, observedAt: "2026-12-06T12:00:00Z", source: "구매자 공개 답변" } }),
       [idOf(ids.eligibility)]: common(),
@@ -267,6 +268,30 @@ describe("#65 hypothetical cases with operator inputs (#73)", () => {
     const boxes = common({ costs: [line("delivery", "time", "post_award", "1", "1", "1"), line("containers", "container", "post_award", "9", "9", "9", "box")] });
     expect(gateOf(normalWith({ complete: true, reason: null, items: [bid] }, { "900": boxes }), "schedule_capacity"))
       .toMatchObject({ status: "hold", reason: expect.stringContaining("컨테이너 11/10 초과") });
+  });
+  it("holds an unknown Myself container usage instead of counting it as zero (S3)", () => {
+    const unknownBoxes = evaluate({ ...input(), inputs: { ...inputs, myself: { ...inputs.myself!,
+      commitments: [{ id: "m1", label: "Myself 진행 중 잡", hours: "2", containerUnits: null }] } } }).candidates.public.find(({ jobId }) => jobId === idOf(ids.normal));
+    expect(gateOf(unknownBoxes, "schedule_capacity")).toMatchObject({ status: "hold",
+      reason: "용량 확인 필요: Myself 약정 m1 컨테이너 사용량 미확인(0으로 대체하지 않음)", next: ["Myself 약정 m1의 컨테이너 수량(사용하지 않으면 0)"] });
+    expect([unknownBoxes?.outcome, unknownBoxes?.rank]).toEqual(["hold", null]);
+    // An explicit 0 is known: the same commitment with "0" passes at 2/10.
+    expect(row(ids.normal)?.capacityScenario).toContain("컨테이너 2/10");
+  });
+  it("checks the total container usage against the limit even when this candidate uses none (S3)", () => {
+    const noBoxes = common({ costs: commonCosts().filter(({ kind }) => kind !== "container") });
+    const boxes = common({ costs: [line("delivery", "time", "post_award", "1", "1", "1"), line("containers", "container", "post_award", "3", "3", "3", "box")] });
+    const heavy = { ...inputs.myself!, commitments: [{ id: "m1", label: "", hours: "2", containerUnits: "8" }] };
+    const candidate = (myself: NonNullable<OperatorInputs["myself"]>, snapshot: EconomicsSnapshot = economics) =>
+      evaluate({ ...input({ complete: true, reason: null, items: [bid] }, { [idOf(ids.normal)]: noBoxes, "900": boxes }), inputs: { ...inputs, myself,
+        jobs: { ...inputs.jobs, [idOf(ids.normal)]: noBoxes, "900": boxes } }, economics: snapshot }).candidates.public.find(({ jobId }) => jobId === idOf(ids.normal));
+    expect(gateOf(candidate(heavy), "schedule_capacity")).toMatchObject({ status: "hold", reason: expect.stringContaining("컨테이너 11/10 초과") });
+    expect(gateOf(candidate(heavy, { ...economics, containerLimit: null }), "schedule_capacity"))
+      .toMatchObject({ status: "hold", reason: "용량 확인 필요: 컨테이너 한도 설정 없음" });
+    expect(gateOf(candidate({ ...heavy, commitments: [{ id: "m1", label: "", hours: "2", containerUnits: null }] }), "schedule_capacity"))
+      .toMatchObject({ status: "hold", reason: "용량 확인 필요: Myself 약정 m1 컨테이너 사용량 미확인(0으로 대체하지 않음)" });
+    expect(candidate(inputs.myself!)).toMatchObject({ outcome: "pass",
+      capacityScenario: "동시 선정 시 Myself 약정 2시간 + 에이전트 입찰·배정 1시간 + 이 후보 3.4시간 = 6.4시간, 가용 8시간 · 컨테이너 3/10" });
   });
   it("holds when a pending bid has no post-award time estimate", () => {
     expect(gateOf(normalWith({ complete: true, reason: null, items: [bid] }), "schedule_capacity"))

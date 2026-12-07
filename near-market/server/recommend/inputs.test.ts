@@ -77,7 +77,7 @@ it("stores every save as a new revision, keeps earlier ones as they were, and ra
     const first = await readFile(join(root, "inputs", "rev-000001.json"), "utf8");
     // A save from a stale base is refused and writes nothing.
     expect(await service.saveInputs(edit("60"))).toEqual({ status: "conflict", revision: 1 });
-    expect(await service.saveInputs(saveInputs.input.parse({ handle, baseRevision: 1, myself: { commitments: [{ id: "m1", hours: "2" }], complete: true } })))
+    expect(await service.saveInputs(saveInputs.input.parse({ handle, baseRevision: 1, myself: { commitments: [{ id: "m1", hours: "2", containerUnits: "0" }], complete: true } })))
       .toMatchObject({ status: "saved", revision: 2 });
     // Before the agent bid's own hours are entered, the capacity gate holds on it.
     const [unknownBid] = (await service.read()).profiles[0]?.evaluation?.candidates.public ?? [];

@@ -127,6 +127,9 @@ export function jobPayload(draft: JobDraft, stored: JobInputs | undefined, now: 
 // Myself commitments
 // ---------------------------------------------------------------------------------------------
 
+/** An empty container field is an unknown usage the capacity gate holds on, not "no containers". */
+export const CONTAINER_UNITS_HINT = "사용하지 않으면 0을 입력합니다. 비워 두면 미확인으로 보고 용량 판정을 보류합니다";
+
 export interface CommitmentDraft { id: string; label: string; hours: string; containerUnits: string }
 export interface MyselfDraft { commitments: CommitmentDraft[]; complete: boolean }
 

@@ -200,11 +200,23 @@ function scheduleCapacity(job: BoardJob, at: number, inputs: OperatorInputs, own
     return { gate: gate("schedule_capacity", "hold", "policy", `capacity_hold: ${scenario} 초과(입찰 자동 철회 없음)`,
       ["가용 시간 확보 또는 약정 종료 확인"]), scenario };
   }
+  // Containers are checked as one total whether or not this candidate uses any. A Myself commitment's
+  // null is an unknown usage, never zero; only an explicit "0" says it uses none. A job estimate's
+  // container lines are counted like its cost: no line is no use, a line without a high is unknown.
+  const unknownBoxes = myself.commitments.find((entry) => entry.containerUnits === null);
+  if (unknownBoxes) {
+    return { gate: gate("schedule_capacity", "hold", "policy", `용량 확인 필요: Myself 약정 ${unknownBoxes.id} 컨테이너 사용량 미확인(0으로 대체하지 않음)`,
+      [`Myself 약정 ${unknownBoxes.id}의 컨테이너 수량(사용하지 않으면 0)`]), scenario };
+  }
   const container = postAward(lines, "container");
-  if (lines.some((line) => line.phase === "post_award" && line.kind === "container")) {
-    if (container === null) return { gate: gate("schedule_capacity", "hold", "policy", "용량 확인 필요: 이 후보의 컨테이너 사용량 미확인", ["선정 후 컨테이너 견적(high)"]), scenario };
-    if (economics.containerLimit === null) return { gate: gate("schedule_capacity", "hold", "policy", "용량 확인 필요: 컨테이너 한도 설정 없음", ["설정 화면의 컨테이너 한도"]), scenario };
-    const used = sumDecimal([...myself.commitments.map((entry) => entry.containerUnits ?? "0"), ...agentContainers, container]);
+  if (container === null) return { gate: gate("schedule_capacity", "hold", "policy", "용량 확인 필요: 이 후보의 컨테이너 사용량 미확인", ["선정 후 컨테이너 견적(high)"]), scenario };
+  const myselfBoxes = myself.commitments.flatMap((entry) => entry.containerUnits === null ? [] : [entry.containerUnits]);
+  const used = sumDecimal([...myselfBoxes, ...agentContainers, container]);
+  // Zero use fits any limit, so an unset limit only matters once something uses a container.
+  if (economics.containerLimit === null && signOf(used) > 0) {
+    return { gate: gate("schedule_capacity", "hold", "policy", "용량 확인 필요: 컨테이너 한도 설정 없음", ["설정 화면의 컨테이너 한도"]), scenario };
+  }
+  if (economics.containerLimit !== null) {
     scenario += ` · 컨테이너 ${used}/${economics.containerLimit}`;
     if (compareDecimal(used, economics.containerLimit) > 0) {
       return { gate: gate("schedule_capacity", "hold", "policy", `capacity_hold: ${scenario} 초과(입찰 자동 철회 없음)`, ["컨테이너 한도 확보 또는 약정 종료 확인"]), scenario };

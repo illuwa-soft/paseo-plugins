@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { economicsSchema, jobInputs, type JobInputs } from "../shared/economics";
-import { GATE_TITLES, JUDGMENT_CHOICES, economicsDraft, economicsPayload, emptyCost, jobDraft, jobPayload, myselfDraft, myselfPayload, saveMessage } from "./inputs-form";
+import { CONTAINER_UNITS_HINT, GATE_TITLES, JUDGMENT_CHOICES, economicsDraft, economicsPayload, emptyCost, jobDraft, jobPayload, myselfDraft, myselfPayload, saveMessage } from "./inputs-form";
 
 const NOW = "2026-12-07T01:00:00.000Z";
 
@@ -60,6 +60,12 @@ describe("Myself form", () => {
       .toEqual({ ok: false, errors: ["약정 1(기존 약정) 남은 시간: 값이 비어 있습니다"] });
     expect(myselfPayload({ commitments: [{ id: "m1", label: "", hours: "2.50", containerUnits: "" }], complete: true }))
       .toEqual({ ok: true, value: { commitments: [{ id: "m1", label: "", hours: "2.5", containerUnits: null }], complete: true } });
+  });
+  it("keeps an explicit 0 container usage apart from an empty one and says the empty one holds capacity", () => {
+    expect(CONTAINER_UNITS_HINT).toBe("사용하지 않으면 0을 입력합니다. 비워 두면 미확인으로 보고 용량 판정을 보류합니다");
+    const saved = myselfPayload({ commitments: [{ id: "m1", label: "", hours: "1", containerUnits: "0" }, { id: "m2", label: "", hours: "1", containerUnits: "" }], complete: true });
+    expect(saved.ok && saved.value.commitments.map(({ containerUnits }) => containerUnits)).toEqual(["0", null]);
+    expect(myselfDraft({ commitments: [{ id: "m1", label: "", hours: "1", containerUnits: "0" }], complete: true, confirmedAt: null, updatedAt: "t" }).commitments[0]?.containerUnits).toBe("0");
   });
 });
 
