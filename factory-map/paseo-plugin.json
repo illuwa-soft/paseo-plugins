@@ -1,7 +1,7 @@
 {
   "id": "factory-map",
   "name": "팩토리 지도",
-  "description": "Read-only map of the installed SW factory links and where they drift from the installer's plan",
+  "description": "Read-only map of the installed SW factory: links against the installer's plan, Hub triggers against the repository",
   "requirements": {
     "paseo": ">=0.18.0"
   }
