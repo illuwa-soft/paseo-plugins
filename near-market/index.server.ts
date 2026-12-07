@@ -2,7 +2,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { openMarketWorkspace, queryProfiles, readDashboard, readStatus, startRework } from "./shared/contracts";
 import type { Host } from "./server/agent";
 import type { Config } from "./shared/contracts";
-import { readSigningSecret } from "./server/market-client";
+import { MarketClient, readSigningSecret, readToken } from "./server/market-client";
 import { manageProfiles } from "./server/profiles";
 import { startWebhook } from "./server/webhook";
 import { readRecommendations } from "./shared/recommendation";
@@ -13,6 +13,8 @@ import { readResearchBudget, saveResearchBudget, startResearch } from "./shared/
 import { researchService } from "./server/research/service";
 import { readResearchStatus, resumeResearch } from "./shared/research-status";
 import { recommendationRoot } from "./server/recommend/store";
+import { prepareApproval } from "./shared/approval";
+import { approvalService } from "./server/approval/service";
 
 export default function contribute(server: PluginServerContext) {
   const runtime = manageProfiles(server);
@@ -79,6 +81,15 @@ export default function contribute(server: PluginServerContext) {
   server.handle(resumeResearch, (input, { paseo }) => research.resume(input, paseo));
   server.handle(readResearchBudget, ({ handle }) => research.readBudget(handle));
   server.handle(saveResearchBudget, ({ handle, remainingPreAwardBudget }) => research.saveBudget(handle, remainingPreAwardBudget));
+  // Approval preparation reads one job with GET and writes a draft candidate; it has no market write path.
+  const approval = approvalService({
+    async profile(handle) {
+      const entry = (await runtime.read()).find(({ config }) => config.handle === handle);
+      return entry ? { binding: () => entry.worker.binding(), market: async () => new MarketClient(await readToken(entry.config)) } : null;
+    },
+    research: (handle, claimKey) => research.registered(handle, claimKey),
+  });
+  server.handle(prepareApproval, (input) => approval.prepare(input));
   return async () => {
     recommendations.stop();
     await runtime.stop();

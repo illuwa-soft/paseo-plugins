@@ -10,7 +10,7 @@ import { processAssignment, readDeliverable, type Agents } from "./assignment";
 import { createAnnouncer, createReworkAnnouncer } from "./attention";
 import { deliverEvent, HostUnavailable, oldestPending, settlePending, type Delivery, type DeliveryResult, type Worker } from "./delivery";
 import { BidsFailure, MarketClient, readToken, VaultLocked, MarketError, type Assignment, type Bids, type Market } from "./market-client";
-import { createBinding, selfEvidence } from "./binding";
+import { createBinding, selfEvidence, type BindingRecord } from "./binding";
 import { observeJob, projectJobs } from "./jobs";
 import { StateStore, type State } from "./state";
 
@@ -297,6 +297,8 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
     remember: adopt,
     announce,
     status() { return status; },
+    /** The key's identity binding as last checked in this process; null until the first check. */
+    binding(): BindingRecord | null { return binding.current(); },
     query() {
       if (requested || stopped) return;
       requested = true;

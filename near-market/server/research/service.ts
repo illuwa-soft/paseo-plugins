@@ -9,11 +9,11 @@ import { canonical } from "../recommend/canonical";
 import type { Workload } from "../recommend/engine";
 import { economicsSnapshotOf, type RecommendationDeps } from "../recommend/service";
 import { RunStore } from "../recommend/store";
-import { buildBundle, dedupeOf, findJob } from "./bundle";
+import { buildBundle, dedupeOf, findJob, type StoredBundle } from "./bundle";
 import { unsupportedExecutor, type ExecutorFactory } from "./executor";
 import { containsSecret, CRITERIA_SNAPSHOT_FILE, readCriteriaSnapshot } from "./snapshot";
 import { attemptIdOf, BudgetStore, BundleStore, ClaimStore, researchRelative, researchRoot, ResultStore, type Claim } from "./store";
-import { CHECKPOINT_FILE, RESULT_FILE, RESULT_POLICY, type ResearchResumeResult, type ResearchStatusEntry, type ResearchStatusOutput } from "../../shared/research-status";
+import { CHECKPOINT_FILE, RESULT_FILE, RESULT_POLICY, type ResearchResult, type ResearchResumeResult, type ResearchStatusEntry, type ResearchStatusOutput } from "../../shared/research-status";
 import { verifyCheckpoint, verifyResult } from "./result";
 import { minutesUsed, statusOf, supersede } from "./state";
 
@@ -260,10 +260,28 @@ export function researchService(deps: ResearchDeps) {
     return compareDecimal(today, claim.cost.capUSDC) < 0 ? today : claim.cost.capUSDC;
   }
 
+  /**
+   * The registered result of a claim's current attempt and the bundle it ran on (#76). It observes
+   * first, so a result returned since the last poll is checked and registered; only a registered
+   * server copy is ever handed out, never what the executor's return location holds now.
+   */
+  async function registered(handle: string, claimKey: string): Promise<{ claimKey: string; attemptId: string; result: ResearchResult; bundle: StoredBundle } | null> {
+    if (!await deps.recommendations(handle)) return null;
+    const directory = root(handle);
+    const claim = await new ClaimStore(directory, now).read(claimKey);
+    if (!claim) return null;
+    await observe(handle, claim);
+    const stored = await new ResultStore(directory, now).registered(claim.claimKey, claim.attemptId);
+    if (!stored) return null;
+    const bundle = await new BundleStore(directory).read(claim.bundleHash);
+    return { claimKey: claim.claimKey, attemptId: claim.attemptId, result: stored.result, bundle };
+  }
+
   return {
     start,
     status,
     resume,
+    registered,
     async readBudget(handle: string): Promise<{ status: "ok"; budget: ResearchBudget } | { status: "unknown-profile" }> {
       if (!await deps.recommendations(handle)) return { status: "unknown-profile" };
       return { status: "ok", budget: await new BudgetStore(root(handle), now).read() };

@@ -1,0 +1,96 @@
+import { link, mkdir, open, readdir, readFile, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { approvalPreview, APPROVAL_POLICY, type ApprovalPreview } from "../../shared/approval";
+import { workerRoot } from "../poller";
+import { sha256 } from "../recommend/canonical";
+import type { Candidate } from "./candidate";
+import { payloadHashOf, sha256Text } from "./payload";
+
+/** A profile's approval directory under plugin-data. */
+export function approvalRoot(handle: string): string {
+  return join(workerRoot(), "approval", sha256(handle));
+}
+
+/** The approval a job's candidates belong to; one per profile and job, stable across revisions. */
+export function approvalIdOf(handle: string, jobId: string): string {
+  return sha256(`${handle}\u0000${jobId}`).slice(0, 32);
+}
+
+/** One stored candidate revision. It is written once and never changed or removed. */
+export interface CandidateRecord {
+  schema: typeof APPROVAL_POLICY.version;
+  approvalId: string;
+  revision: number;
+  payloadHash: string;
+  preparedAt: string;
+  content: Record<string, unknown>;
+  /** The exact request body string the payload hash binds through its body hash. */
+  wireBody: string;
+  preview: ApprovalPreview;
+}
+
+const isCode = (error: unknown, code: string) => error instanceof Error && "code" in error && error.code === code;
+const REVISION = /^(\d+)\.json$/;
+
+/**
+ * Immutable approval candidate revisions, one directory per job. A revision is a staged file linked
+ * to its number, so a concurrent writer that loses the number gets EEXIST and tries the next one;
+ * nothing is ever overwritten. A revision whose content no longer hashes to its payload hash is refused.
+ */
+export class CandidateStore {
+  constructor(readonly root: string, private readonly now: () => Date = () => new Date()) {}
+  private directory(jobId: string) { return join(this.root, "candidates", sha256(jobId)); }
+
+  /** Every revision number stored for a job, ascending. */
+  async revisions(jobId: string): Promise<number[]> {
+    const names = await readdir(this.directory(jobId)).catch((error: unknown) => { if (isCode(error, "ENOENT")) return [] as string[]; throw error; });
+    return names.flatMap((name) => { const match = REVISION.exec(name); return match ? [Number(match[1])] : []; }).sort((a, b) => a - b);
+  }
+
+  async read(jobId: string, revision: number): Promise<CandidateRecord> {
+    const record = JSON.parse(await readFile(join(this.directory(jobId), `${revision}.json`), "utf8")) as CandidateRecord;
+    const request = record.content.request as { bodySha256?: unknown } | undefined;
+    if (record.revision !== revision || record.schema !== APPROVAL_POLICY.version || payloadHashOf(record.content) !== record.payloadHash
+      || request?.bodySha256 !== sha256Text(record.wireBody)) throw new Error("approval_candidate_mismatch");
+    return { ...record, preview: approvalPreview.parse(record.preview) };
+  }
+
+  async latest(jobId: string): Promise<CandidateRecord | null> {
+    const revisions = await this.revisions(jobId);
+    const last = revisions.at(-1);
+    return last === undefined ? null : this.read(jobId, last);
+  }
+
+  /**
+   * Stores a candidate as the next revision, unless the latest revision already holds the same
+   * payload hash: then that revision is returned and nothing is written.
+   */
+  async save(approvalId: string, jobId: string, candidate: Candidate): Promise<{ record: CandidateRecord; created: boolean }> {
+    const directory = this.directory(jobId);
+    for (;;) {
+      const latest = await this.latest(jobId);
+      if (latest && latest.payloadHash === candidate.payloadHash) return { record: latest, created: false };
+      const record: CandidateRecord = {
+        schema: APPROVAL_POLICY.version, approvalId, revision: (latest?.revision ?? 0) + 1, payloadHash: candidate.payloadHash,
+        preparedAt: this.now().toISOString(), content: candidate.content, wireBody: candidate.wireBody, preview: candidate.preview,
+      };
+      if (await this.place(directory, record)) return { record, created: true };
+    }
+  }
+
+  /** Links a staged copy to the revision's name; false when another writer took that number first. */
+  private async place(directory: string, record: CandidateRecord): Promise<boolean> {
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const temporary = join(directory, `.tmp-${randomUUID()}`);
+    try {
+      const file = await open(temporary, "wx", 0o600);
+      try { await file.writeFile(JSON.stringify(record)); await file.sync(); } finally { await file.close(); }
+      try { await link(temporary, join(directory, `${record.revision}.json`)); }
+      catch (error) { if (isCode(error, "EEXIST")) return false; throw error; }
+      const handle = await open(directory, "r");
+      try { await handle.sync(); } finally { await handle.close(); }
+      return true;
+    } finally { await rm(temporary, { force: true }); }
+  }
+}

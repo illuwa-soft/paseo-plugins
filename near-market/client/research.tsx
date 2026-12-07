@@ -8,6 +8,8 @@ import { readResearchBudget, saveResearchBudget, startResearch } from "../shared
 import { resumeResearch, type ResearchStatusEntry, type ResearchStatusOutput } from "../shared/research-status";
 import { budgetLine, researchView, type ResearchView } from "./research-view";
 import { resumeMessage, stateBadge, statusLines } from "./research-status-view";
+import { ApprovalPrepare } from "./approval";
+import { canPrepare } from "./approval-view";
 
 type Colors = PluginSurfaceProps["theme"]["colors"];
 
@@ -112,6 +114,7 @@ export function ResearchStatusDetail({ handle, entry, colors, openAgent, onChang
       </Pressable>}
     </View>
     {message && <Text accessibilityRole="alert" style={{ fontSize: 12, color: colors[message.color] }}>{message.text}</Text>}
+    {canPrepare(entry) && <ApprovalPrepare handle={handle} claimKey={entry.claimKey} colors={colors} />}
   </View>;
 }
 
