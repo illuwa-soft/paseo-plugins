@@ -13,7 +13,7 @@ import { readResearchBudget, saveResearchBudget, startResearch } from "./shared/
 import { researchService } from "./server/research/service";
 import { readResearchStatus, resumeResearch } from "./shared/research-status";
 import { recommendationRoot } from "./server/recommend/store";
-import { prepareApproval } from "./shared/approval";
+import { approveApproval, prepareApproval } from "./shared/approval";
 import { approvalService } from "./server/approval/service";
 
 export default function contribute(server: PluginServerContext) {
@@ -81,7 +81,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(resumeResearch, (input, { paseo }) => research.resume(input, paseo));
   server.handle(readResearchBudget, ({ handle }) => research.readBudget(handle));
   server.handle(saveResearchBudget, ({ handle, remainingPreAwardBudget }) => research.saveBudget(handle, remainingPreAwardBudget));
-  // Approval preparation reads one job with GET and writes a draft candidate; it has no market write path.
+  // Approval preparation and recording read one job with GET and write plugin-data only; there is no market write path.
   const approval = approvalService({
     async profile(handle) {
       const entry = (await runtime.read()).find(({ config }) => config.handle === handle);
@@ -90,6 +90,7 @@ export default function contribute(server: PluginServerContext) {
     research: (handle, claimKey) => research.registered(handle, claimKey),
   });
   server.handle(prepareApproval, (input) => approval.prepare(input));
+  server.handle(approveApproval, (input) => approval.approve(input));
   return async () => {
     recommendations.stop();
     await runtime.stop();

@@ -22,6 +22,7 @@ import { researchRoot } from "../research/store";
 import { approvalService, type JobReader } from "./service";
 import { approvalIdOf, approvalRoot, CandidateStore } from "./store";
 import { sha256Text } from "./payload";
+import { ApprovalLedger, LEDGER_FILE, type LedgerHooks } from "./ledger";
 
 let home: string;
 beforeEach(async () => {
@@ -62,7 +63,7 @@ function snapshot() {
  * A profile with a registered ready_draft result, built through the real recommendation and
  * research services on a temporary PASEO_HOME. The research executor is a fake and never creates an agent.
  */
-async function setup(options: { status?: string } = {}) {
+async function setup(options: { status?: string; ledgerHooks?: LedgerHooks } = {}) {
   const board = fakeMarket([{ body: { jobs: [job(1), job(2), job(3)] } }, { body: { jobs: [] } }]);
   const values: Settings = configSchema.parse({ enabled: false, handle });
   const economicsValues = economicsSchema.parse({ hourlyRate: "20", costTableVersion: "t1" });
@@ -103,13 +104,17 @@ async function setup(options: { status?: string } = {}) {
   // Each test sets its own reader and asserts on that reader's recorded calls.
   let jobReader: () => Promise<JobReader> = async () => { throw new Error("no reader set"); };
   const clock = { at: T0 };
-  const service = approvalService({
+  const make = () => approvalService({
     async profile(name) { return name === handle ? { binding: () => binding, market: () => jobReader() } : null; },
     research: (name, claimKey) => research.registered(name, claimKey),
     now: () => new Date(clock.at),
+    ...(options.ledgerHooks ? { ledgerHooks: options.ledgerHooks } : {}),
   });
+  const service = make();
   return {
     service, board, recommendations, claimKey: context.claimKey, create, clock,
+    /** A new service over the same plugin-data, as after a daemon restart. */
+    restart: make,
     setBinding(value: BindingRecord | null) { binding = value; },
     setReader(reader: () => Promise<JobReader>) { jobReader = reader; },
   };
@@ -244,6 +249,211 @@ describe("market.approval.prepare", () => {
       expect(await context.service.prepare({ handle: "other", claimKey: context.claimKey, terms })).toEqual({ status: "unknown-profile" });
       expect(await files()).toEqual([]);
       expect(reader.posts()).toBe(0);
+    } finally { context.recommendations.stop(); }
+  });
+});
+
+// ---- market.approval.approve (#77) ----
+
+const MINUTE = 60_000;
+const iso = (offsetMs: number) => new Date(T0 + offsetMs).toISOString();
+const approver = { serverId: "host-1", connectionId: "conn-1" };
+const ledgerPath = () => join(approvalRoot(handle), "ledger", LEDGER_FILE);
+const ledgerText = () => readFile(ledgerPath(), "utf8").catch(() => "");
+const ledgerEvents = async () => (await ledgerText()).split("\n").filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>);
+
+/** A market that answers every job GET with the current job and records each request. */
+function liveMarket(initial: Record<string, unknown>) {
+  const state = { job: initial };
+  const calls: { method: string; url: string }[] = [];
+  const request = (async (url: string | URL | Request, init?: RequestInit) => {
+    calls.push({ method: init?.method ?? "GET", url: String(url) });
+    return new Response(JSON.stringify(state.job), { status: 200 });
+  }) as typeof fetch;
+  return { state, request, calls, posts: () => calls.filter((call) => call.method !== "GET").length };
+}
+
+type Prepared = Extract<Awaited<ReturnType<Awaited<ReturnType<typeof setup>>["service"]["prepare"]>>, { status: "prepared" }>;
+function prepared(output: Awaited<ReturnType<Awaited<ReturnType<typeof setup>>["service"]["prepare"]>>): Prepared {
+  if (output.status !== "prepared") throw new Error(JSON.stringify(output));
+  return output;
+}
+const approveInput = (from: Prepared, patch: Record<string, unknown> = {}) => ({
+  handle, approvalId: from.approvalId, revision: from.revision, payloadHash: from.payloadHash, nonce: from.nonce.value,
+  amount: "30", principalHandle: "@illuwa-agent", approver, ...patch,
+});
+
+describe("market.approval.approve", () => {
+  it("records one approval only with the issued nonce and the exact re-typed values, append-only in plugin-data", async () => {
+    const context = await setup();
+    try {
+      const market = liveMarket(job(3, { entriesCloseAt: iso(120 * MINUTE) }));
+      context.setReader(async () => new MarketClient(TOKEN, market.request));
+      const first = prepared(await context.service.prepare({ handle, claimKey: context.claimKey, terms }));
+      expect(first).toMatchObject({ approval: null, ledgerReadable: true, nonce: { expiresAt: iso(10 * MINUTE) } });
+
+      // Neither a re-typed value that is not exactly the stored one, nor a hash or flag in place of the nonce, approves.
+      expect(await context.service.approve(approveInput(first, { amount: "30.0" }))).toMatchObject({ status: "refused", reasons: [{ code: "amount_mismatch" }], nonceConsumed: false });
+      expect(await context.service.approve(approveInput(first, { principalHandle: "@other" }))).toMatchObject({ status: "refused", reasons: [{ code: "handle_mismatch" }], nonceConsumed: false });
+      expect(await context.service.approve(approveInput(first, { nonce: first.payloadHash }))).toMatchObject({ status: "refused", reasons: [{ code: "nonce_unknown" }] });
+      expect(await context.service.approve(approveInput(first, { nonce: "" }))).toMatchObject({ status: "refused", reasons: [{ code: "nonce_unknown" }] });
+      expect(await context.service.approve(approveInput(first, { approver: { serverId: "host 1", connectionId: "conn-1" } }))).toMatchObject({ reasons: [{ code: "approver_invalid" }] });
+      expect(await ledgerText()).toBe("");
+
+      // A double click: the nonce records once, the second call is refused.
+      const [one, two] = await Promise.all([context.service.approve(approveInput(first)), context.service.approve(approveInput(first))]);
+      expect(one).toMatchObject({ status: "approved", created: true, approval: {
+        state: "approved", revision: 1, payloadHash: first.payloadHash, approvedAt: iso(0), expiresAt: iso(10 * MINUTE), expiresBy: "ttl", approverId: "host-1/conn-1", staleReasons: [],
+      } });
+      expect(two).toMatchObject({ status: "refused", reasons: [{ code: "nonce_used" }] });
+      expect(await context.service.approve(approveInput(first))).toMatchObject({ status: "refused", reasons: [{ code: "nonce_used" }] });
+
+      const events = await ledgerEvents();
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        approvalId: first.approvalId, revision: 1, payloadHash: first.payloadHash, evidenceHash: first.snapshots.evidenceSha256,
+        approverId: "host-1/conn-1", approver: { serverId: "host-1", connectionId: "conn-1", verification: "client-supplied", note: "클라이언트가 보낸 값, 검증된 개인 식별 아님" },
+        approvedAt: iso(0), expiresAt: iso(10 * MINUTE), nonce: first.nonce.value, policyVersion: "approved-bid-v1+approval-record-v1",
+        principal: { agentId: AGENT, credentialBindingId: verified.credentialBindingId, bindingVerifiedAt: T0 },
+      });
+      expect(events[0]!.eventId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(events[0]!.eventId).not.toBe(first.approvalId);
+      const afterFirst = await ledgerText();
+
+      // A restarted daemon knows none of the earlier nonces.
+      expect(await context.restart().approve(approveInput(first))).toMatchObject({ status: "refused", reasons: [{ code: "nonce_unknown" }] });
+
+      // Re-entering the unchanged screen shows the same approval and records nothing new.
+      context.clock.at += MINUTE;
+      const again = prepared(await context.service.prepare({ handle, claimKey: context.claimKey, terms }));
+      expect(again).toMatchObject({ created: false, revision: 1, approval: { state: "approved", eventId: events[0]!.eventId } });
+      expect(again.nonce.value).not.toBe(first.nonce.value);
+      expect(await context.service.approve(approveInput(again))).toMatchObject({ status: "approved", created: false, approval: { eventId: events[0]!.eventId } });
+      expect(await ledgerText()).toBe(afterFirst);
+
+      // Once expired, the same revision needs and gets a new approval event; the first line stays as it was.
+      context.clock.at = T0 + 10 * MINUTE;
+      const expired = prepared(await context.service.prepare({ handle, claimKey: context.claimKey, terms }));
+      expect(expired.approval).toMatchObject({ state: "expired" });
+      expect(await context.service.approve(approveInput(expired))).toMatchObject({ status: "approved", created: true, approval: { expiresAt: iso(20 * MINUTE) } });
+      const finalText = await ledgerText();
+      expect(finalText.startsWith(afterFirst)).toBe(true);
+      expect(await new ApprovalLedger(join(approvalRoot(handle), "ledger")).read()).toHaveLength(2);
+
+      // No secret of any kind reached the ledger.
+      for (const secret of [TOKEN, sha256(TOKEN), sha256Text(TOKEN), "Bearer"]) expect(finalText).not.toContain(secret);
+      expect(finalText.toLowerCase()).not.toMatch(/authorization|cookie|token/);
+
+      expect(market.calls.every((call) => call.method === "GET" && call.url.endsWith(`/jobs/${jobId}`))).toBe(true);
+      expect(market.posts()).toBe(0);
+      expect(context.board.posts()).toBe(0);
+      expect(context.create).not.toHaveBeenCalled();
+    } finally { context.recommendations.stop(); }
+  });
+
+  it("expires at the entries close or the quote validUntil when earlier, and approves nothing while a time is unknown", async () => {
+    const context = await setup();
+    try {
+      const market = liveMarket(job(3));
+      context.setReader(async () => new MarketClient(TOKEN, market.request));
+      // The fixture job has no entries close: the expiry cannot be determined, so nothing is recorded.
+      const unknown = prepared(await context.service.prepare({ handle, claimKey: context.claimKey, terms }));
+      expect(await context.service.approve(approveInput(unknown))).toMatchObject({ status: "refused", reasons: [{ code: "deadline_unknown" }], nonceConsumed: true });
+      expect(await ledgerText()).toBe("");
+
+      market.state.job = job(3, { entriesCloseAt: iso(4 * MINUTE) });
+      const closing = prepared(await context.service.prepare({ handle, claimKey: context.claimKey, terms }));
+      expect(closing.revision).toBe(2);
+      expect(await context.service.approve(approveInput(closing))).toMatchObject({ status: "approved", approval: { expiresAt: iso(4 * MINUTE), expiresBy: "entries_close" } });
+
+      market.state.job = job(3, { entriesCloseAt: iso(60 * MINUTE), jobKind: "quote" });
+      const quote = prepared(await context.service.prepare({ handle, claimKey: context.claimKey, terms: { ...terms, validUntil: iso(3 * MINUTE) } }));
+      expect(await context.service.approve(approveInput(quote))).toMatchObject({ status: "approved", approval: { expiresAt: iso(3 * MINUTE), expiresBy: "quote_valid_until" } });
+
+      // The entries closed between preparation and approval.
+      market.state.job = job(3, { entriesCloseAt: iso(2 * MINUTE) });
+      const late = prepared(await context.service.prepare({ handle, claimKey: context.claimKey, terms }));
+      context.clock.at = T0 + 2 * MINUTE;
+      expect(await context.service.approve(approveInput(late))).toMatchObject({ status: "refused", reasons: [{ code: "entries_closed" }] });
+      expect(await ledgerEvents()).toHaveLength(2);
+      expect(market.posts()).toBe(0);
+    } finally { context.recommendations.stop(); }
+  });
+
+  it("makes an approval stale after any change and never reuses it", async () => {
+    const context = await setup();
+    try {
+      const market = liveMarket(job(3, { entriesCloseAt: iso(120 * MINUTE) }));
+      context.setReader(async () => new MarketClient(TOKEN, market.request));
+      const r1 = prepared(await context.service.prepare({ handle, claimKey: context.claimKey, terms }));
+      expect(await context.service.approve(approveInput(r1))).toMatchObject({ status: "approved", created: true });
+
+      // An SLA change is a new revision; the approval of revision 1 is stale and is not carried over.
+      const r2 = prepared(await context.service.prepare({ handle, claimKey: context.claimKey, terms: { ...terms, slaSeconds: 90_000 } }));
+      expect(r2).toMatchObject({ revision: 2, created: true, approval: { revision: 1, state: "stale", staleReasons: ["revision_changed"] } });
+      // A nonce of revision 1 cannot approve revision 2, and revision 1 itself is no longer the latest.
+      const stale = prepared(await context.service.prepare({ handle, claimKey: context.claimKey, terms }));
+      expect(stale.revision).toBe(3);
+      expect(await context.service.approve(approveInput(r2, { nonce: stale.nonce.value }))).toMatchObject({ reasons: [{ code: "nonce_mismatch" }] });
+      expect(await context.service.approve(approveInput(r2))).toMatchObject({ status: "refused", reasons: [{ code: "revision_stale" }], nonceConsumed: true });
+
+      // The job changed on the market after preparation: the fresh GET builds another payload.
+      market.state.job = job(3, { entriesCloseAt: iso(120 * MINUTE), description: "바뀐 공고 원문" });
+      expect(await context.service.approve(approveInput(stale))).toMatchObject({ status: "refused", reasons: [{ code: "payload_changed" }], nonceConsumed: true });
+
+      // A key rotation gives a new credentialBindingId: a new revision, and the old approval is stale for both.
+      const rotated = { ...verified, credentialBindingId: "44444444-4444-4444-8444-444444444444", verifiedAt: T0 + 1 };
+      context.setBinding(rotated);
+      const r4 = prepared(await context.service.prepare({ handle, claimKey: context.claimKey, terms }));
+      expect(r4).toMatchObject({ revision: 4, approval: { revision: 1, state: "stale", staleReasons: ["revision_changed", "credential_changed"] } });
+      expect(await context.service.approve(approveInput(r4))).toMatchObject({ status: "approved", created: true });
+
+      // The identity needs a check: nothing is prepared or approved; a nonce issued before cannot be used either.
+      const pending = prepared(await context.service.prepare({ handle, claimKey: context.claimKey, terms }));
+      context.setBinding({ ...rotated, status: "needs-check", reason: "evidence-mismatch", agentId: null, handle: null, verifiedAt: null });
+      expect(await context.service.prepare({ handle, claimKey: context.claimKey, terms })).toMatchObject({ status: "refused", reasons: [{ code: "identity_needs_check" }] });
+      expect(await context.service.approve(approveInput(pending))).toMatchObject({ status: "refused", reasons: [{ code: "identity_needs_check" }] });
+
+      // Verified again under the same id: the payload is unchanged, but the earlier approval stays stale.
+      context.setBinding({ ...rotated, verifiedAt: T0 + 2 });
+      const back = prepared(await context.service.prepare({ handle, claimKey: context.claimKey, terms }));
+      expect(back).toMatchObject({ revision: 4, created: false, approval: { revision: 4, state: "stale", staleReasons: ["credential_changed"] } });
+
+      // A damaged latest revision is never approved.
+      const path = join(approvalRoot(handle), "candidates", sha256(jobId), "4.json");
+      await writeFile(path, (await readFile(path, "utf8")).replace("합성 제안서", "바꾼 제안서"));
+      expect(await context.service.approve(approveInput(back))).toMatchObject({ status: "refused", reasons: [{ code: "candidate_store_corrupt" }] });
+
+      expect((await ledgerEvents()).map((event) => event.revision)).toEqual([1, 4]);
+      expect(market.posts()).toBe(0);
+    } finally { context.recommendations.stop(); }
+  });
+
+  it("keeps every existing record when the ledger write fails, and refuses to append to a damaged ledger", async () => {
+    const fault = { on: false };
+    const context = await setup({ ledgerHooks: { async beforeCommit() { if (fault.on) throw new Error("injected write failure"); } } });
+    try {
+      const market = liveMarket(job(3, { entriesCloseAt: iso(120 * MINUTE) }));
+      context.setReader(async () => new MarketClient(TOKEN, market.request));
+      expect(await context.service.approve(approveInput(prepared(await context.service.prepare({ handle, claimKey: context.claimKey, terms }))))).toMatchObject({ status: "approved" });
+      const before = await ledgerText();
+
+      fault.on = true;
+      context.clock.at = T0 + 11 * MINUTE;
+      const retry = prepared(await context.service.prepare({ handle, claimKey: context.claimKey, terms }));
+      expect(await context.service.approve(approveInput(retry))).toMatchObject({ status: "refused", reasons: [{ code: "ledger_write_failed" }], nonceConsumed: true });
+      expect(await ledgerText()).toBe(before);
+      expect(await new ApprovalLedger(join(approvalRoot(handle), "ledger")).read()).toHaveLength(1);
+      expect((await readdir(join(approvalRoot(handle), "ledger"))).sort()).toEqual([LEDGER_FILE]);
+
+      fault.on = false;
+      const damaged = `${before}{"schema":"approval-ledger-v1"`;
+      await writeFile(ledgerPath(), damaged);
+      const blocked = prepared(await context.service.prepare({ handle, claimKey: context.claimKey, terms }));
+      expect(blocked).toMatchObject({ ledgerReadable: false, approval: null });
+      expect(await context.service.approve(approveInput(blocked))).toMatchObject({ status: "refused", reasons: [{ code: "ledger_corrupt" }] });
+      expect(await ledgerText()).toBe(damaged);
+      expect(market.posts()).toBe(0);
     } finally { context.recommendations.stop(); }
   });
 });

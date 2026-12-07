@@ -99,6 +99,49 @@ export const approvalPreview = z.object({
 });
 export type ApprovalPreview = z.infer<typeof approvalPreview>;
 
+/**
+ * Approval record policy (#77). The approval lifetime and the one-time nonce lifetime. Changing a
+ * value means a new version, and an approval recorded under another version is stale.
+ */
+export const APPROVAL_RECORD_POLICY = {
+  version: "approval-record-v1",
+  /** An approval lasts at most this long; an earlier entries close or quote validUntil ends it sooner. */
+  ttlMs: 10 * 60_000,
+  /** A nonce issued to the preparation screen can be used once, within this time. */
+  nonceTtlMs: 10 * 60_000,
+} as const;
+
+/** The policy version written with every approval event. */
+export const APPROVAL_POLICY_VERSION = `${APPROVAL_POLICY.version}+${APPROVAL_RECORD_POLICY.version}`;
+
+/** Written next to every approver: the connection id comes from the client and identifies no person. */
+export const APPROVER_NOTE = "클라이언트가 보낸 값, 검증된 개인 식별 아님";
+
+/** Which bound ended the approval first. */
+export const expiryBases = ["ttl", "entries_close", "quote_deadline", "quote_valid_until"] as const;
+export type ExpiryBasis = typeof expiryBases[number];
+
+/** Why a recorded approval no longer counts. A stale approval is never reused; a new revision needs a new approval. */
+export const staleReasons = [
+  "revision_changed", "candidate_store_corrupt", "identity_not_verified", "credential_changed", "policy_changed", "clock_unknown",
+] as const;
+export type StaleReason = typeof staleReasons[number];
+
+/** A recorded approval as the server evaluates it now. */
+export const approvalView = z.object({
+  eventId: z.string(),
+  approvalId: z.string(),
+  revision: z.number().int().min(1),
+  payloadHash: z.string(),
+  approvedAt: z.string(),
+  expiresAt: z.string(),
+  expiresBy: z.enum(expiryBases),
+  approverId: z.string(),
+  state: z.enum(["approved", "expired", "stale"]),
+  staleReasons: z.array(z.enum(staleReasons)),
+});
+export type ApprovalView = z.infer<typeof approvalView>;
+
 const prepareOutput = z.discriminatedUnion("status", [
   z.object({ status: z.literal("unknown-profile") }),
   // No candidate was written; every reason found is listed.
@@ -114,17 +157,68 @@ const prepareOutput = z.discriminatedUnion("status", [
     request: z.object({ method: z.literal("POST"), path: z.string(), bodySha256: z.string() }),
     snapshots: z.object({ displaySha256: z.string(), evidenceSha256: z.string() }),
     preview: approvalPreview,
+    /** The one-time nonce this screen may approve this revision with (#77). */
+    nonce: z.object({ value: z.string(), expiresAt: z.string() }),
+    /** The latest approval recorded for this approvalId, evaluated against this revision; null when none. */
+    approval: approvalView.nullable(),
+    /** False when the approval ledger could not be read; no approval can be recorded until it is checked. */
+    ledgerReadable: z.boolean(),
   }),
 ]);
 export type ApprovalPrepareResult = z.infer<typeof prepareOutput>;
 
 /**
  * Builds an immutable approved-bid-v1 candidate revision from a ready_draft research result, the
- * latest job GET and the verified identity. Draft-only: it records no approval, issues no nonce
- * and never calls a market write API.
+ * latest job GET and the verified identity, and issues the one-time nonce the screen approves it
+ * with. It records no approval and never calls a market write API.
  */
 export const prepareApproval = defineRpc({
   name: "market.approval.prepare",
   input: z.object({ handle: z.string(), claimKey: z.string().regex(/^[0-9a-f]{64}$/), terms: approvalTerms }),
   output: prepareOutput,
+});
+
+/** Why an approval was not recorded. */
+export const approveRefusalCodes = [
+  "nonce_unknown", "nonce_used", "nonce_expired", "nonce_mismatch", "amount_mismatch", "handle_mismatch", "approver_invalid",
+  "revision_stale", "payload_changed", "candidate_store_corrupt", "identity_needs_check", "credential_changed", "job_unavailable",
+  "candidate_refused", "deadline_unknown", "entries_closed", "clock_unknown", "ledger_corrupt", "ledger_write_failed",
+] as const;
+export type ApproveRefusalCode = typeof approveRefusalCodes[number];
+
+const approveOutput = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("unknown-profile") }),
+  z.object({
+    status: z.literal("refused"),
+    reasons: z.array(z.object({ code: z.enum(approveRefusalCodes), detail: z.string() })),
+    /** True when the nonce was spent by this call; another approval then needs the screen prepared again. */
+    nonceConsumed: z.boolean(),
+  }),
+  // created is false when a still valid approval of the same revision was found: nothing new was written.
+  z.object({ status: z.literal("approved"), created: z.boolean(), approval: approvalView }),
+]);
+export type ApprovalApproveResult = z.infer<typeof approveOutput>;
+
+/**
+ * Records one explicit approval (#77). The server records it only when the nonce it issued to the
+ * screen is unused and unexpired, and the re-typed amount and @handle equal the stored revision's
+ * normalized amount and principal handle. A client flag or a hash alone never approves. Draft-only:
+ * nothing is sent to the market.
+ */
+export const approveApproval = defineRpc({
+  name: "market.approval.approve",
+  input: z.object({
+    handle: z.string(),
+    approvalId: z.string(),
+    revision: z.number().int().min(1),
+    payloadHash: z.string(),
+    nonce: z.string().max(256),
+    /** Re-typed by the operator; compared as an exact string with the normalized amount. */
+    amount: z.string().max(64),
+    /** Re-typed by the operator, with or without one leading "@"; compared exactly otherwise. */
+    principalHandle: z.string().max(256),
+    /** The host id and the connection id this client made for its app session; both client-supplied. */
+    approver: z.object({ serverId: z.string().max(256), connectionId: z.string().max(256) }),
+  }),
+  output: approveOutput,
 });

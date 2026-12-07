@@ -20,7 +20,7 @@ function Muted({ colors, children }: { colors: Colors; children: string }) {
   return <Text style={{ fontSize: 12, lineHeight: 18, color: colors.foregroundMuted }}>{children}</Text>;
 }
 
-interface InputsContext { handle: string; inputs: OperatorInputsDocument | null; onSaved: () => void; openAgent?: ((agentId: string) => void) | undefined; onResearch: () => void }
+interface InputsContext { handle: string; hostId: string; inputs: OperatorInputsDocument | null; onSaved: () => void; openAgent?: ((agentId: string) => void) | undefined; onResearch: () => void }
 
 function CandidateRow({ row, colors, expanded, onToggle, editing, research }: { row: Candidate; colors: Colors; expanded: boolean; onToggle: () => void; editing: InputsContext; research: ResearchStatusEntry | null }) {
   const outcome = outcomeLabel(row.outcome);
@@ -54,7 +54,7 @@ function CandidateRow({ row, colors, expanded, onToggle, editing, research }: { 
       {row.tieNote && <Muted colors={colors}>{`순위 근거: ${row.tieNote}`}</Muted>}
       {row.capacityScenario && <Muted colors={colors}>{row.capacityScenario}</Muted>}
       {canResearch(row.outcome) && <ResearchAction handle={editing.handle} jobId={row.jobId} colors={colors} openAgent={editing.openAgent} onChanged={editing.onResearch} />}
-      {research && <ResearchStatusDetail handle={editing.handle} entry={research} colors={colors} openAgent={editing.openAgent} onChanged={editing.onResearch} />}
+      {research && <ResearchStatusDetail handle={editing.handle} hostId={editing.hostId} entry={research} colors={colors} openAgent={editing.openAgent} onChanged={editing.onResearch} />}
       <JobInputsEditor key={`${row.jobId}:${revision}`} handle={editing.handle} jobId={row.jobId} revision={revision}
         stored={editing.inputs?.jobs[row.jobId]} colors={colors} onSaved={editing.onSaved} />
     </View>}
@@ -76,7 +76,7 @@ export function Recommendations({ handle, hostId, colors, openAgent }: { handle:
   const readResearch = useRpc(readResearchStatus);
   const research = useQuery({ queryKey: ["near-market", "research-status", hostId, handle], queryFn: () => readResearch({ handle }),
     refetchInterval: 15_000, networkMode: "always", retry: false });
-  const editing: InputsContext = { handle, inputs: profile?.inputs ?? null, onSaved: () => { void refetch(); }, openAgent, onResearch: () => { void research.refetch(); } };
+  const editing: InputsContext = { handle, hostId, inputs: profile?.inputs ?? null, onSaved: () => { void refetch(); }, openAgent, onResearch: () => { void research.refetch(); } };
 
   async function collect() {
     setMessage(null);
@@ -111,7 +111,7 @@ export function Recommendations({ handle, hostId, colors, openAgent }: { handle:
         stored={profile.inputs?.myself} colors={colors} onSaved={editing.onSaved} />}
       <ResearchBudgetEditor handle={handle} hostId={hostId} colors={colors} />
       {research.isError && <Text accessibilityRole="alert" style={{ fontSize: 12, color: colors.statusWarning }}>조사 현황을 불러오지 못했습니다.</Text>}
-      <ResearchPanel handle={handle} output={research.data} colors={colors} openAgent={openAgent} onChanged={editing.onResearch} />
+      <ResearchPanel handle={handle} hostId={hostId} output={research.data} colors={colors} openAgent={openAgent} onChanged={editing.onResearch} />
     </View>}
     {profile?.evaluation && sections(profile.evaluation).map((section) => {
       const open = opened.includes(section.key);

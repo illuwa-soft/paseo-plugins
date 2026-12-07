@@ -1,6 +1,12 @@
+import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { refusalCodes, type ApprovalPrepareResult } from "../shared/approval";
-import { APPROVAL_NOTE, canPrepare, DEFAULT_FORM, prepareMessage, previewLines, refusalLabel, refusalLines, SLA_HINT, slaText, termsOf } from "./approval-view";
+import { approveRefusalCodes, expiryBases, refusalCodes, staleReasons, type ApprovalPrepareResult, type ApprovalView } from "../shared/approval";
+import {
+  APPROVAL_NOTE, approvalStatusLines, approveLines, approveRefusalLabel, approveRequestOf, canPrepare, DEFAULT_FORM, expiryBasisLabel, newConnectionId,
+  prepareMessage, previewLines, reentryLine, refusalLabel, refusalLines, SLA_HINT, slaText, staleLabel, termsOf,
+} from "./approval-view";
 
 const prepared: Extract<ApprovalPrepareResult, { status: "prepared" }> = {
   status: "prepared", approvalId: "f".repeat(32), revision: 2, payloadHash: "a".repeat(64), created: true, preparedAt: "2026-12-07T01:00:00.000Z",
@@ -16,6 +22,9 @@ const prepared: Extract<ApprovalPrepareResult, { status: "prepared" }> = {
     research: { claimKey: "e".repeat(64), attemptId: "attempt-1", resultHash: "9".repeat(64), commit: null, evidenceCount: 2, unknowns: ["나머지 1건"] },
     costTableVersion: "t1", myselfConfirmedAt: null,
   },
+  nonce: { value: "n".repeat(43), expiresAt: "2026-12-07T01:10:00.000Z" },
+  approval: null,
+  ledgerReadable: true,
 };
 
 describe("wording", () => {
@@ -36,7 +45,8 @@ describe("wording", () => {
     expect(prepareMessage(prepared)).toEqual({ text: "승인 후보 r2을 저장했습니다(승인 아님).", color: "statusSuccess" });
     expect(prepareMessage({ ...prepared, created: false })).toEqual({ text: "내용이 같아 기존 승인 후보 r2을 그대로 둡니다.", color: "foregroundMuted" });
     expect(prepareMessage({ status: "unknown-profile" }).color).toBe("statusDanger");
-    expect(APPROVAL_NOTE).toContain("승인·nonce 발급·입찰 제출은 이 화면에 없습니다");
+    expect(APPROVAL_NOTE).toContain("금액과 @handle을 다시 입력하고");
+    expect(APPROVAL_NOTE).toContain("입찰 제출은 이 화면에 없습니다");
   });
 
   it("writes SLA seconds as days, hours and minutes with the exact seconds", () => {
@@ -87,5 +97,85 @@ describe("state mapping", () => {
     expect(termsOf({ amount: " 30.0000001 ", slaSeconds: "600", verifiableOffered: true, validUntil: "2026-12-10T00:00:00Z" }))
       .toEqual({ ok: true, terms: { amount: "30.0000001", slaSeconds: 600, verifiableOffered: true, validUntil: "2026-12-10T00:00:00Z" } });
     for (const slaSeconds of ["", "1.5", "1e5", "-1", "하루"]) expect(termsOf({ ...DEFAULT_FORM, slaSeconds })).toEqual({ ok: false, error: "SLA는 초 단위 정수로 입력하세요." });
+  });
+});
+
+const T0 = Date.parse("2026-12-07T01:00:00.000Z");
+const view: ApprovalView = {
+  eventId: "33333333-3333-4333-8333-333333333333", approvalId: "f".repeat(32), revision: 2, payloadHash: "a".repeat(64),
+  approvedAt: "2026-12-07T01:00:00.000Z", expiresAt: "2026-12-07T01:10:00.000Z", expiresBy: "ttl", approverId: "host-1/conn-1", state: "approved", staleReasons: [],
+};
+const APPROVER_LINE = { text: "r2 승인 2026-12-07 01:00 UTC · 승인자 host-1/conn-1(클라이언트가 보낸 값, 검증된 개인 식별 아님)", tone: "foregroundMuted" };
+
+describe("approval record (#77)", () => {
+  it("labels every approve refusal, stale reason and expiry basis in Korean", () => {
+    for (const code of approveRefusalCodes) expect(approveRefusalLabel(code)).toMatch(/[가-힣]/);
+    for (const reason of staleReasons) expect(staleLabel(reason)).toMatch(/[가-힣]/);
+    for (const basis of expiryBases) expect(expiryBasisLabel(basis)).toMatch(/[가-힣]/);
+    expect(expiryBasisLabel("ttl")).toBe("승인 후 10분");
+  });
+
+  it("shows the approval state and expiry, and never extends an approval past its expiry", () => {
+    expect(approvalStatusLines(null, new Date(T0))).toEqual([{ text: "승인 기록 없음 · 아래에서 금액과 @handle을 다시 입력해 승인하세요.", tone: "foregroundMuted" }]);
+    expect(approvalStatusLines(view, new Date(T0 + 61_000))).toEqual([
+      { text: "승인됨 · 만료 2026-12-07 01:10 UTC (승인 후 10분, 약 9분 남음) · 입찰 제출은 아직 없습니다", tone: "statusSuccess" }, APPROVER_LINE,
+    ]);
+    const expired = [{ text: "승인 만료 2026-12-07 01:10 UTC (승인 후 10분). 다시 승인해야 합니다.", tone: "statusWarning" }, APPROVER_LINE];
+    expect(approvalStatusLines({ ...view, state: "expired" }, new Date(T0))).toEqual(expired);
+    // The server said approved, but the client clock is already past the expiry.
+    expect(approvalStatusLines(view, new Date(T0 + 10 * 60_000))).toEqual(expired);
+    expect(approvalStatusLines(view, new Date(Number.NaN))).toEqual(expired);
+    expect(approvalStatusLines({ ...view, state: "stale", staleReasons: ["revision_changed", "credential_changed"] }, new Date(T0))).toEqual([
+      { text: "이전 승인 무효(stale): 승인 뒤 내용이 바뀌어 새 revision이 생김, 키 교체 또는 명의 재확인. 다시 쓰지 않으며 새 revision을 다시 승인해야 합니다.", tone: "statusWarning" },
+      APPROVER_LINE,
+    ]);
+  });
+
+  it("tells a re-entry without changes apart from a new revision, and blocks on an unreadable ledger", () => {
+    expect(reentryLine(prepared)).toBeNull();
+    expect(reentryLine({ ...prepared, created: false, approval: view })).toEqual({ text: "내용이 바뀌지 않아 기존 승인을 그대로 보여 줍니다. 화면에 다시 들어온 것은 새 승인이 아닙니다.", tone: "foregroundMuted" });
+    expect(reentryLine({ ...prepared, created: true, approval: { ...view, revision: 1, state: "stale", staleReasons: ["revision_changed"] } }))
+      .toEqual({ text: "내용이 바뀌어 새 승인 후보 r2을 만들었습니다. 이전 승인은 쓰지 않습니다.", tone: "statusWarning" });
+    expect(reentryLine({ ...prepared, created: false, approval: { ...view, state: "expired" } })).toBeNull();
+    expect(reentryLine({ ...prepared, ledgerReadable: false })).toEqual({ text: "승인 원장을 읽지 못했습니다. 확인 전에는 승인을 기록할 수 없습니다.", tone: "statusDanger" });
+  });
+
+  it("sends the re-typed values exactly as typed with the issued nonce, and never an approved flag", () => {
+    const approver = { serverId: "host-1", connectionId: "conn-1" };
+    expect(approveRequestOf("illuwa-soft", prepared, { amount: "", principalHandle: "@illuwa-agent" }, approver)).toEqual({ ok: false, error: "금액과 @handle을 모두 다시 입력하세요." });
+    expect(approveRequestOf("illuwa-soft", prepared, { amount: "30", principalHandle: "" }, approver)).toMatchObject({ ok: false });
+    const built = approveRequestOf("illuwa-soft", prepared, { amount: " 30.0", principalHandle: "@illuwa-agent " }, approver);
+    expect(built).toEqual({ ok: true, request: {
+      handle: "illuwa-soft", approvalId: prepared.approvalId, revision: 2, payloadHash: prepared.payloadHash, nonce: prepared.nonce.value,
+      amount: " 30.0", principalHandle: "@illuwa-agent ", approver,
+    } });
+    expect(JSON.stringify(built)).not.toContain("approved");
+  });
+
+  it("words the approve results, including whether the nonce was spent", () => {
+    expect(approveLines({ status: "unknown-profile" })).toEqual([{ text: "프로필을 찾을 수 없습니다.", tone: "statusDanger" }]);
+    expect(approveLines({ status: "approved", created: true, approval: view })).toEqual([{ text: "r2 승인을 원장에 기록했습니다. 입찰 제출은 하지 않았습니다.", tone: "statusSuccess" }]);
+    expect(approveLines({ status: "approved", created: false, approval: view })).toEqual([{ text: "이미 유효한 승인이 있어 새로 기록하지 않았습니다.", tone: "foregroundMuted" }]);
+    expect(approveLines({ status: "refused", nonceConsumed: false, reasons: [{ code: "amount_mismatch", detail: "d" }] }))
+      .toEqual([{ text: `승인하지 않았습니다 · ${approveRefusalLabel("amount_mismatch")}: d`, tone: "statusDanger" }]);
+    expect(approveLines({ status: "refused", nonceConsumed: true, reasons: [{ code: "payload_changed", detail: "d" }] })).toEqual([
+      { text: `승인하지 않았습니다 · ${approveRefusalLabel("payload_changed")}: d`, tone: "statusDanger" },
+      { text: "이 확인 코드는 사용되었습니다. 다시 승인하려면 \"승인 후보 준비\"를 다시 누르세요.", tone: "foregroundMuted" },
+    ]);
+  });
+
+  it("makes a connection id that is not derived from any secret", () => {
+    expect(newConnectionId()).toMatch(/^[0-9a-f-]{32,36}$/);
+    const original = globalThis.crypto;
+    Object.defineProperty(globalThis, "crypto", { value: undefined, configurable: true });
+    try { expect(newConnectionId(() => 0.5)).toBe("8".repeat(32)); }
+    finally { Object.defineProperty(globalThis, "crypto", { value: original, configurable: true }); }
+  });
+
+  it("has no submit control on the approval screen: its only buttons prepare and record", async () => {
+    const source = await readFile(join(dirname(fileURLToPath(import.meta.url)), "approval.tsx"), "utf8");
+    expect(source.match(/accessibilityRole="button"/g)).toHaveLength(3);
+    expect(source).not.toMatch(/submitBid|market\.bid|"제출"|입찰 제출"/);
+    expect(source).toContain("\"승인 기록\"");
   });
 });

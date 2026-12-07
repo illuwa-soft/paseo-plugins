@@ -2,17 +2,71 @@ import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { SettingsInput, SettingsSwitch } from "@getpaseo/plugin/client/ui";
-import { prepareApproval, type ApprovalPrepareResult } from "../shared/approval";
-import { APPROVAL_NOTE, DEFAULT_FORM, prepareMessage, previewLines, refusalLines, SLA_HINT, termsOf, type ApprovalForm } from "./approval-view";
+import { approveApproval, prepareApproval, type ApprovalApproveResult, type ApprovalPrepareResult, type ApprovalView } from "../shared/approval";
+import {
+  APPROVAL_NOTE, approveLines, approveRequestOf, approvalStatusLines, DEFAULT_FORM, EMPTY_APPROVE_FORM, newConnectionId, prepareMessage, previewLines,
+  reentryLine, refusalLines, SLA_HINT, termsOf, type ApprovalForm, type ApproveForm,
+} from "./approval-view";
 
 type Colors = PluginSurfaceProps["theme"]["colors"];
+type Prepared = Extract<ApprovalPrepareResult, { status: "prepared" }>;
+
+/** Made once per app session; the server records it as a client-supplied connection id. */
+const CONNECTION_ID = newConnectionId();
+
+/**
+ * The explicit approval of one prepared revision (#77): the operator types the amount and @handle
+ * again and presses the approve button once. The server checks them with the nonce it issued to
+ * this screen. There is no submit control: the bid itself belongs to a later, separately gated step.
+ */
+function ApprovalRecord({ handle, hostId, prepared, colors }: { handle: string; hostId: string; prepared: Prepared; colors: Colors }) {
+  const approve = useRpc(approveApproval);
+  const [form, setForm] = useState<ApproveForm>(EMPTY_APPROVE_FORM);
+  const [busy, setBusy] = useState(false);
+  const [view, setView] = useState<ApprovalView | null>(prepared.approval);
+  const [result, setResult] = useState<ApprovalApproveResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const reentry = reentryLine(prepared);
+
+  async function request() {
+    const built = approveRequestOf(handle, prepared, form, { serverId: hostId, connectionId: CONNECTION_ID });
+    if (!built.ok) { setError(built.error); return; }
+    setBusy(true);
+    setError(null);
+    try {
+      const output = await approve(built.request);
+      setResult(output);
+      if (output.status === "approved") setView(output.approval);
+    } catch { setError("승인 요청을 보내지 못했습니다."); }
+    finally { setBusy(false); }
+  }
+
+  return <View style={{ gap: 4, padding: 8, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+    <Text style={{ fontSize: 12, fontWeight: "600", color: colors.foreground }}>명시 승인</Text>
+    {reentry && <Text style={{ fontSize: 12, lineHeight: 18, color: colors[reentry.tone] }}>{reentry.text}</Text>}
+    {approvalStatusLines(view, new Date()).map((line, index) => <Text key={index} style={{ fontSize: 12, lineHeight: 18, color: colors[line.tone] }}>{line.text}</Text>)}
+    <SettingsInput label="금액 다시 입력 (USDC)" hint={`위 제안 금액을 그대로 입력합니다: ${prepared.preview.amount}`} initialValue={form.amount}
+      onChangeText={(amount) => setForm((current) => ({ ...current, amount }))} />
+    <SettingsInput label="@handle 다시 입력" hint={`입찰 명의를 그대로 입력합니다: @${prepared.preview.principal.handle}`} initialValue={form.principalHandle}
+      onChangeText={(principalHandle) => setForm((current) => ({ ...current, principalHandle }))} />
+    <Text style={{ fontSize: 12, color: colors.foregroundMuted }}>{`확인 코드 만료 ${prepared.nonce.expiresAt.slice(0, 16).replace("T", " ")} UTC · 한 번만 쓸 수 있습니다`}</Text>
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+      <Pressable accessibilityRole="button" accessibilityState={{ disabled: busy }} disabled={busy} onPress={() => { void request(); }}
+        style={{ opacity: busy ? 0.55 : 1, minHeight: 30, paddingHorizontal: 10, justifyContent: "center", borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface2 }}>
+        <Text style={{ color: colors.foreground, fontWeight: "600" }}>{busy ? "승인 기록 중…" : "승인 기록"}</Text>
+      </Pressable>
+    </View>
+    {error && <Text accessibilityRole="alert" style={{ fontSize: 12, color: colors.statusWarning }}>{error}</Text>}
+    {result && approveLines(result).map((line, index) => <Text key={index} accessibilityRole="alert" style={{ fontSize: 12, lineHeight: 18, color: colors[line.tone] }}>{line.text}</Text>)}
+  </View>;
+}
 
 /**
  * Approval preparation for one ready_draft research result (#76). It asks the server to read the job
- * again and store an approved-bid-v1 candidate, then shows it read-only. There is no approve or
- * submit control here: approval and the bid itself belong to a later, separately gated step.
+ * again and store an approved-bid-v1 candidate, shows it read-only and offers the explicit approval
+ * of that revision (#77). There is no submit control here.
  */
-export function ApprovalPrepare({ handle, claimKey, colors }: { handle: string; claimKey: string; colors: Colors }) {
+export function ApprovalPrepare({ handle, hostId, claimKey, colors }: { handle: string; hostId: string; claimKey: string; colors: Colors }) {
   const prepare = useRpc(prepareApproval);
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState<ApprovalForm>(DEFAULT_FORM);
@@ -60,6 +114,7 @@ export function ApprovalPrepare({ handle, claimKey, colors }: { handle: string; 
         <Text style={{ fontSize: 12, fontWeight: "600", color: colors.foreground }}>제안서 (보낼 원문 그대로)</Text>
         <Text selectable style={{ fontSize: 12, lineHeight: 18, fontFamily: "monospace", color: colors.foreground }}>{result.preview.proposal}</Text>
       </View>}
+      {result?.status === "prepared" && <ApprovalRecord key={result.nonce.value} handle={handle} hostId={hostId} prepared={result} colors={colors} />}
     </View>}
   </View>;
 }

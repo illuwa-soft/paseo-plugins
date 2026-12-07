@@ -85,8 +85,8 @@ export function ResearchBudgetEditor({ handle, hostId, colors }: { handle: strin
  * One research's state, 60-minute judgment, cost, evidence and unknowns. The only action is an
  * explicit resume of an interrupted or failed attempt; nothing here approves or submits a bid.
  */
-export function ResearchStatusDetail({ handle, entry, colors, openAgent, onChanged }: {
-  handle: string; entry: ResearchStatusEntry; colors: Colors; openAgent?: ((agentId: string) => void) | undefined; onChanged?: (() => void) | undefined;
+export function ResearchStatusDetail({ handle, hostId, entry, colors, openAgent, onChanged }: {
+  handle: string; hostId: string; entry: ResearchStatusEntry; colors: Colors; openAgent?: ((agentId: string) => void) | undefined; onChanged?: (() => void) | undefined;
 }) {
   const resume = useRpc(resumeResearch);
   const [busy, setBusy] = useState(false);
@@ -114,13 +114,13 @@ export function ResearchStatusDetail({ handle, entry, colors, openAgent, onChang
       </Pressable>}
     </View>
     {message && <Text accessibilityRole="alert" style={{ fontSize: 12, color: colors[message.color] }}>{message.text}</Text>}
-    {canPrepare(entry) && <ApprovalPrepare key={`${entry.claimKey}:${entry.attemptId}`} handle={handle} claimKey={entry.claimKey} colors={colors} />}
+    {canPrepare(entry) && <ApprovalPrepare key={`${entry.claimKey}:${entry.attemptId}`} handle={handle} hostId={hostId} claimKey={entry.claimKey} colors={colors} />}
   </View>;
 }
 
 /** The research panel of a profile: every research it holds, newest first. */
-export function ResearchPanel({ handle, output, colors, openAgent, onChanged }: {
-  handle: string; output: ResearchStatusOutput | undefined; colors: Colors; openAgent?: ((agentId: string) => void) | undefined; onChanged?: (() => void) | undefined;
+export function ResearchPanel({ handle, hostId, output, colors, openAgent, onChanged }: {
+  handle: string; hostId: string; output: ResearchStatusOutput | undefined; colors: Colors; openAgent?: ((agentId: string) => void) | undefined; onChanged?: (() => void) | undefined;
 }) {
   const [open, setOpen] = useState(false);
   const entries = output?.status === "ok" ? output.entries : [];
@@ -131,7 +131,7 @@ export function ResearchPanel({ handle, output, colors, openAgent, onChanged }: 
     {open && entries.length === 0 && <Text style={{ fontSize: 12, color: colors.foregroundMuted }}>맡긴 조사가 없습니다.</Text>}
     {open && entries.map((entry) => <View key={entry.claimKey} style={{ gap: 2 }}>
       <Text style={{ fontSize: 12, color: colors.foreground }}>{`jobId ${entry.jobId}`}</Text>
-      <ResearchStatusDetail handle={handle} entry={entry} colors={colors} openAgent={openAgent} onChanged={onChanged} />
+      <ResearchStatusDetail handle={handle} hostId={hostId} entry={entry} colors={colors} openAgent={openAgent} onChanged={onChanged} />
     </View>)}
   </View>;
 }
