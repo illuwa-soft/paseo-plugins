@@ -115,7 +115,8 @@ async function pollerScenario() {
   return {
     home, config, listeners, hooks, send, market, agents, poller, statePath, host, refresh,
     async state() { return JSON.parse(await readFile(statePath, "utf8")); },
-    async cleanup() { poller.stop(); vi.unstubAllEnvs(); await rm(home, { recursive: true, force: true }); },
+    // stop() does not wait for an in-flight tick, which may still be writing state; rm retries ENOTEMPTY.
+    async cleanup() { poller.stop(); vi.unstubAllEnvs(); await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }); },
   };
 }
 
@@ -212,23 +213,33 @@ it.each(["legacy", "handle"])("keeps polling and signed webhooks working after v
   } finally { await webhook.stop(); await s.cleanup(); }
 });
 
+/** Waits until no tick is running or rerunning: a wake during setup reruns the tick at once (delay 0). */
+async function settled(s: { poller: { status(): { phase: string; nextPollAt: number | null } } }) {
+  await vi.waitFor(() => {
+    const { phase, nextPollAt } = s.poller.status();
+    expect(phase).toBe("polling");
+    expect(nextPollAt! - Date.now()).toBeGreaterThan(1_000);
+  });
+}
+
 const workerTurn = { agent: { id: "worker-agent" }, turnId: "turn-1" };
 
 it("submits an active assignment promptly after its worker turn ends and coalesces repeated hooks", async () => {
   const s = await pollerScenario();
   try {
     s.poller.remember(s.host);
-    await vi.waitFor(() => expect(s.poller.status().phase).toBe("polling"));
+    // Settle before the deliverable exists, so only the hooks' poll can submit it.
+    await settled(s);
     await mkdir(join(s.home, "plugin-data", "near-market", "deliverables"), { recursive: true });
     await writeFile(join(s.home, "plugin-data", "near-market", "deliverables", `${pendingId}.md`), "# Ready");
     s.agents.idle.mockResolvedValue(true);
-    await new Promise((resolve) => setTimeout(resolve, 20));
     vi.mocked(s.market.assignments).mockClear();
     await Promise.all(Array.from({ length: 5 }, () => s.hooks["agent.turn.after"]!(workerTurn, { paseo: s.host })));
     await vi.waitFor(() => expect(s.market.submit).toHaveBeenCalledWith(pendingId, "# Ready"));
-    await vi.waitFor(() => expect(s.poller.status().phase).toBe("polling"));
+    // The row is saved after submit resolves, and the phase was already "polling" before the hooks.
+    await vi.waitFor(async () => expect((await s.state()).rows[pendingId].phase).toBe("submitted"));
+    await settled(s);
     expect(s.market.assignments).toHaveBeenCalledOnce();
-    expect((await s.state()).rows[pendingId].phase).toBe("submitted");
   } finally { await s.cleanup(); }
 });
 
@@ -237,7 +248,7 @@ it("does not poll for unrelated, mismatched or terminal assignment agents", asyn
   try {
     s.poller.remember(s.host);
     await vi.waitFor(() => expect(s.poller.status().phase).toBe("polling"));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await settled(s);
     vi.mocked(s.market.assignments).mockClear();
     const context = { paseo: s.host };
     await s.hooks["agent.turn.after"]!({ agent: { id: "other" } }, context);
@@ -258,7 +269,7 @@ it("reruns a busy tick when the assignment worker finishes during its market req
   try {
     s.poller.remember(s.host);
     await vi.waitFor(() => expect(s.poller.status().phase).toBe("polling"));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await settled(s);
     const request = new Promise<Assignment[]>((resolve) => { release = () => resolve([pendingItem]); });
     vi.mocked(s.market.assignments).mockClear().mockReturnValueOnce(request);
     s.listeners.forEach((listener) => listener());
@@ -289,8 +300,11 @@ it("keeps processing the rest of a tick when one assignment's thread read fails"
   vi.mocked(s.market.messages).mockRejectedValue(new Error("thread_unavailable"));
   try {
     s.poller.remember(s.host);
-    await vi.waitFor(async () => { expect((await s.state()).rows[pendingId]?.phase).toBe("active"); });
+    // The row turns active mid-tick; the phase becomes "polling" only when the tick finishes.
+    await vi.waitFor(async () => {
+      expect((await s.state()).rows[pendingId]?.phase).toBe("active");
+      expect(s.poller.status().phase).toBe("polling");
+    });
     expect((await s.state()).rows[failing.assignment.assignmentId]).toMatchObject({ phase: "submitted", agentId: null, attempts: 1 });
-    expect(s.poller.status().phase).toBe("polling");
   } finally { await s.cleanup(); }
 });
