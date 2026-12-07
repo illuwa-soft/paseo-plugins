@@ -110,7 +110,7 @@ export function moneyLines(row: Pick<Candidate, "A" | "amountSource" | "costLow"
 
 export const OVERLAP_NOTE = "확실한 우열 아님: 인접 후보와 실수령 범위가 겹침";
 
-/** The rank badge of a pass row, e.g. "일회성 1위"; null for a row without a rank. */
+/** The lane rank badge of a pass row; null for a row without a rank. */
 export function rankText(row: Pick<Candidate, "rank" | "lane">): string | null {
   return row.rank === null ? null : `${laneLabel(row.lane)} ${row.rank}위`;
 }

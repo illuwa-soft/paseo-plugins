@@ -144,7 +144,7 @@ const commitment = z.object({
 export type Commitment = z.infer<typeof commitment>;
 export const myselfEdit = z.object({
   commitments: z.array(commitment).default([]),
-  /** "Myself 목록 전체 입력 확인": the operator states the list is complete. */
+  /** The operator confirms the Myself list is complete. */
   complete: z.boolean(),
 });
 export type MyselfEdit = z.infer<typeof myselfEdit>;
