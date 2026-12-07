@@ -30,9 +30,13 @@ type Reason =
   | "unknown-handle" | "method" | "too-large" | "unsigned" | "timestamp" | "signature" | "invalid-request"
   | "settings-invalid" | "vault-locked" | "secret-unavailable" | "host-unavailable" | "processing-failed";
 
-// "not-found" is any path outside the market prefix: answered 404 without a notification.
-// "stopping" is a request that reached a stopping plugin: 503, so the market retries, without a notification.
-interface Outcome { status: number; reason: Reason | "ok" | "duplicate" | "ping" | "pending" | "attention" | "not-found" | "stopping" }
+// Outcomes that never notify or count as a failure, whatever their status.
+// "not-found" is any path outside the market prefix: answered 404.
+// "stopping" is a request that reached a stopping plugin: 503, so the market retries.
+const QUIET = ["ok", "duplicate", "ping", "pending", "attention", "not-found", "stopping"] as const;
+const quiet: ReadonlySet<string> = new Set(QUIET);
+interface Outcome { status: number; reason: Reason | (typeof QUIET)[number] }
+const isFailure = (reason: Outcome["reason"]): reason is Reason => !quiet.has(reason);
 
 // User-facing notification bodies. They never carry a secret, token, header, or payload text.
 const reasonMessages = (address: string): Record<Reason | "listen-failed", string> => ({
@@ -156,7 +160,7 @@ export function startWebhook(options: WebhookOptions) {
       status.lastDeliveryAt = Date.now();
       status.lastResult = outcome.reason;
       lastFailure = null;
-    } else if (outcome.reason !== "ok" && outcome.reason !== "duplicate" && outcome.reason !== "ping" && outcome.reason !== "pending" && outcome.reason !== "attention" && outcome.reason !== "not-found" && outcome.reason !== "stopping") {
+    } else if (isFailure(outcome.reason)) {
       report(outcome.reason);
     }
     if (handle && outcome.reason !== "stopping") {
