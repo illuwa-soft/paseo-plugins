@@ -46,6 +46,11 @@ export type DeliveryResult =
 
 export const MAX_DELIVERIES = 500;
 
+/** A state action that starts after the poller stopped is refused, so nothing writes state once stop() has resolved. */
+export class PollerStopped extends Error {
+  constructor() { super("poller_stopped"); }
+}
+
 export class HostUnavailable extends Error {
   constructor() { super("host_unavailable"); }
 }

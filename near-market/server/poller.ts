@@ -6,7 +6,7 @@ import { preferences, type Config, type ProfileStatus, type Status } from "../sh
 import { assignmentAgents, ModelUnavailable, resolveModel, type Host } from "./agent";
 import { processAssignment, readDeliverable, type Agents } from "./assignment";
 import { createAnnouncer, createReworkAnnouncer } from "./attention";
-import { deliverEvent, HostUnavailable, oldestPending, settlePending, type Delivery, type DeliveryResult, type Worker } from "./delivery";
+import { deliverEvent, HostUnavailable, oldestPending, PollerStopped, settlePending, type Delivery, type DeliveryResult, type Worker } from "./delivery";
 import { MarketClient, readToken, VaultLocked, MarketError, type Assignment, type Bids, type Market } from "./market-client";
 import { observeJob, projectJobs } from "./jobs";
 import { StateStore, type State } from "./state";
@@ -15,11 +15,6 @@ import { StateStore, type State } from "./state";
 export const PENDING_NOTICE_MS = 10 * 60_000;
 /** How long stop() waits for an in-flight tick and queued state writes, so a hung market call cannot block unload. */
 export const STOP_WAIT_MS = 5_000;
-
-/** A state action queued after stop() is refused, so nothing writes state once stop() has resolved. */
-export class PollerStopped extends Error {
-  constructor() { super("poller_stopped"); }
-}
 
 export interface PollerDeps {
   market(config: Config): Promise<Market>;
@@ -61,6 +56,7 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
   // Polling and webhook deliveries take the state lock one at a time inside this process;
   // StateStore.locked still refuses a second process.
   let queue: Promise<unknown> = Promise.resolve();
+  // An action that starts after stop() is refused, queued before it or not: stop() waits only for the one running.
   function serial<T>(action: () => Promise<T>): Promise<T> {
     const run = queue.then(() => { if (stopped) throw new PollerStopped(); return action(); });
     queue = run.catch(() => {});
@@ -196,7 +192,7 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
         if (document.status !== "ready" || !document.values.enabled) return undefined;
         const state = await store.read(account(document.values));
         return Object.entries(state.rows).find(([, row]) => row.phase === "active" && row.agentId === event.agent.id)?.[0];
-      });
+      }).catch((error: unknown) => { if (error instanceof PollerStopped) return undefined; throw error; });
       if (!assignmentId || stopped) return;
       const snapshot = await context.paseo.agents.ref(event.agent.id).refresh().catch(() => null);
       if (snapshot?.agent.labels["near-market.assignment"] !== assignmentId || stopped) return;

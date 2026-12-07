@@ -8,9 +8,9 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { configSchema } from "../shared/contracts";
 import type { Host } from "./agent";
-import { HostUnavailable } from "./delivery";
+import { HostUnavailable, PollerStopped } from "./delivery";
 import type { Assignment, Market } from "./market-client";
-import { PollerStopped, STOP_WAIT_MS, startPoller } from "./poller";
+import { STOP_WAIT_MS, startPoller } from "./poller";
 
 afterEach(() => { vi.useRealTimers(); });
 
@@ -146,6 +146,21 @@ it("refuses a delivery after stop() without writing state", async () => {
     await expect(s.poller.deliver(s.config, { id: "d-1", event: "message.created", assignmentId: pendingId })).rejects.toBeInstanceOf(PollerStopped);
     await expect(readFile(s.statePath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
   } finally { await s.cleanup(); }
+});
+
+it("a turn hook queued behind the running tick resolves quietly when stop() refuses its read", async () => {
+  const s = await pollerScenario();
+  let release = () => {};
+  s.agents.create.mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve("worker-agent"); }));
+  try {
+    s.poller.remember(s.host);
+    await vi.waitFor(() => expect(s.agents.create).toHaveBeenCalledOnce());
+    const hook = s.hooks["agent.turn.after"]!(workerTurn, { paseo: s.host });
+    const stopping = s.poller.stop();
+    release();
+    await stopping;
+    await expect(hook).resolves.toBeUndefined();
+  } finally { release(); await s.cleanup(); }
 });
 
 it("stop() gives up waiting on a hung tick after STOP_WAIT_MS", async () => {

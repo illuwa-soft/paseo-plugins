@@ -5,7 +5,7 @@ import type { PluginServerContext, PluginSettings } from "@getpaseo/plugin/serve
 import { z } from "zod";
 import { WEBHOOK_HOST, WEBHOOK_PORT, WEBHOOK_PREFIX, webhookPath, configuredProfiles, type settingsSchema, type Config, type WebhookStatus } from "../shared/contracts";
 import { createAnnouncer } from "./attention";
-import { HostUnavailable, type Delivery, type DeliveryResult } from "./delivery";
+import { HostUnavailable, PollerStopped, type Delivery, type DeliveryResult } from "./delivery";
 import { VaultLocked } from "./market-client";
 
 export const MAX_BODY_BYTES = 1024 * 1024;
@@ -31,7 +31,8 @@ type Reason =
   | "settings-invalid" | "vault-locked" | "secret-unavailable" | "host-unavailable" | "processing-failed";
 
 // "not-found" is any path outside the market prefix: answered 404 without a notification.
-interface Outcome { status: number; reason: Reason | "ok" | "duplicate" | "ping" | "pending" | "attention" | "not-found" }
+// "stopping" is a request that reached a stopping plugin: 503, so the market retries, without a notification.
+interface Outcome { status: number; reason: Reason | "ok" | "duplicate" | "ping" | "pending" | "attention" | "not-found" | "stopping" }
 
 // User-facing notification bodies. They never carry a secret, token, header, or payload text.
 const reasonMessages = (address: string): Record<Reason | "listen-failed", string> => ({
@@ -140,6 +141,7 @@ export function startWebhook(options: WebhookOptions) {
     } catch (error) {
       if (error instanceof VaultLocked) return { status: 503, reason: "vault-locked" };
       if (error instanceof HostUnavailable) return { status: 503, reason: "host-unavailable" };
+      if (error instanceof PollerStopped) return { status: 503, reason: "stopping" };
       return { status: 500, reason: "processing-failed" };
     }
   }
@@ -154,10 +156,10 @@ export function startWebhook(options: WebhookOptions) {
       status.lastDeliveryAt = Date.now();
       status.lastResult = outcome.reason;
       lastFailure = null;
-    } else if (outcome.reason !== "ok" && outcome.reason !== "duplicate" && outcome.reason !== "ping" && outcome.reason !== "pending" && outcome.reason !== "attention" && outcome.reason !== "not-found") {
+    } else if (outcome.reason !== "ok" && outcome.reason !== "duplicate" && outcome.reason !== "ping" && outcome.reason !== "pending" && outcome.reason !== "attention" && outcome.reason !== "not-found" && outcome.reason !== "stopping") {
       report(outcome.reason);
     }
-    if (handle) {
+    if (handle && outcome.reason !== "stopping") {
       const profile = profiles.get(handle) ?? { ...status, lastDeliveryAt: null, consecutiveFailures: 0 };
       profile.lastResult = outcome.reason;
       profile.consecutiveFailures = outcome.status < 300 ? 0 : profile.consecutiveFailures + 1;
