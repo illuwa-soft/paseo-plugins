@@ -4,4 +4,5 @@
 
 - First version: a "팩토리 지도" screen that runs paseo-host's `install_plan.py --json` and shows every
   installed link by owner, with expected and actual targets, the status counts, `source.head` and the
-  run time. Rows that are not `ok` come first. Read-only.
+  run time. Every row that is not `ok` sits above every `ok` row, both halves grouped by owner.
+  Read-only.

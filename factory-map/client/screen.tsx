@@ -8,8 +8,8 @@ import {
   FACTORY_MAP_TITLE,
   FAILURE_LABEL,
   formatTime,
-  groupByOwner,
   KIND_LABEL,
+  planSections,
   shortHead,
   shortPath,
   statusCounts,
@@ -28,7 +28,8 @@ function makeStyles(theme: PluginTheme, compact: boolean) {
     screen: { flex: 1, backgroundColor: theme.colors.surface0 },
     body: { padding: compact ? 12 : 24, gap: 16 },
     title: { color: theme.colors.foreground, fontSize: compact ? 18 : 22, fontWeight: "600" as const },
-    heading: { color: theme.colors.foreground, fontSize: 16, fontWeight: "600" as const },
+    section: { color: theme.colors.foreground, fontSize: 17, fontWeight: "700" as const },
+    heading: { color: theme.colors.foreground, fontSize: 15, fontWeight: "600" as const },
     text: { color: theme.colors.foreground, fontSize: 13 },
     muted: { color: theme.colors.foregroundMuted, fontSize: 12 },
     danger: { color: theme.colors.statusDanger, fontSize: 13 },
@@ -118,13 +119,16 @@ function planView(plan: InstallPlan, ranAt: string, styles: Styles, compact: boo
         <Text style={styles.muted}>{`source.head ${shortHead(plan.source.head)} · ${shortPath(plan.source.checkout)}`}</Text>
         <Text style={styles.muted}>{`실행 시각 ${formatTime(ranAt)}`}</Text>
       </View>
-      {groupByOwner(plan.entries).map((group) => (
-        <View key={group.owner} style={styles.card}>
-          <Text style={styles.heading}>
-            {`${group.owner} · ${group.entries.length}개${group.problems > 0 ? ` · 확인 필요 ${group.problems}` : ""}`}
-          </Text>
-          {compact ? null : headerRow(styles)}
-          {group.entries.map((entry) => entryRow(entry, styles, compact))}
+      {planSections(plan.entries).map((section) => (
+        <View key={section.id} style={{ gap: 8 }}>
+          <Text style={styles.section}>{`${section.title} ${section.count}`}</Text>
+          {section.groups.map((group) => (
+            <View key={group.owner} style={styles.card}>
+              <Text style={styles.heading}>{`${group.owner} · ${group.entries.length}개`}</Text>
+              {compact ? null : headerRow(styles)}
+              {group.entries.map((entry) => entryRow(entry, styles, compact))}
+            </View>
+          ))}
         </View>
       ))}
     </>

@@ -5,7 +5,7 @@ import { isValidElement, type ReactElement } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import type { InstallPlan, PlanResult } from "../shared/contracts";
-import { groupByOwner, shortPath, statusCounts } from "./model";
+import { groupByOwner, planSections, shortPath, statusCounts } from "./model";
 import { FactoryMapScreen } from "./screen";
 
 const mocks = vi.hoisted(() => ({ data: undefined as PlanResult | undefined, error: null as unknown }));
@@ -54,33 +54,43 @@ describe("factory map screen", () => {
     expect(texts).toContain("전체 10");
     expect(texts).toContain("source.head 0123456 · ~/.local/share/paseo-host/agents");
     expect(texts.some((text) => text.startsWith("실행 시각 2026-12-07 "))).toBe(true);
-    expect(texts.indexOf("drift 3")).toBeLessThan(texts.findIndex((text) => text.startsWith("install.py")));
+    expect(texts.indexOf("drift 3")).toBeLessThan(texts.indexOf("확인 필요 5"));
   });
 
-  it("groups by owner, puts groups with problems first and rows that are not ok first in each", () => {
+  it("puts every row that is not ok above every ok row, each half grouped by owner", () => {
     const { texts, rows } = render({ status: "ok", ranAt: RAN_AT, plan: PLAN });
-    expect(texts.filter((text) => / · \d+개/.test(text))).toEqual([
-      "install.py · 5개 · 확인 필요 3",
-      "hooks-runbook · 3개 · 확인 필요 2",
+    expect(texts.filter((text) => / · \d+개$|^(확인 필요|정상) \d+$/.test(text))).toEqual([
+      "확인 필요 5",
+      "install.py · 3개",
+      "hooks-runbook · 2개",
+      "정상 5",
       "agents.py · 2개",
+      "install.py · 2개",
+      "hooks-runbook · 1개",
     ]);
     expect(rows).toEqual([
       "/home/user/.local/bin/codex-agent, drift",
       "/home/user/.local/state/paseo-host/codex/config.toml, drift",
       "/home/user/.codex/hooks/code_review_guard.py, not-link",
-      "/home/user/.local/share/paseo-host/factory/retro.md, ok",
-      "/home/user/.paseo/config.json, ok",
       "/home/user/.claude/hooks/split-gated-commands.sh, drift",
       "/home/user/.agents/hooks/auto_session_preamble_guard.py, missing",
-      "/home/user/.agents/hooks/new_issue_hitl_guard.py, ok",
       "/home/user/.claude/agents/implement.md, ok",
       "/home/user/.codex/AGENTS.md, ok",
+      "/home/user/.local/share/paseo-host/factory/retro.md, ok",
+      "/home/user/.paseo/config.json, ok",
+      "/home/user/.agents/hooks/new_issue_hitl_guard.py, ok",
     ]);
+  });
+
+  it("leaves out a half with no rows", () => {
+    const allOk = PLAN.entries.map((entry) => ({ ...entry, status: "ok" as const }));
+    expect(planSections(allOk).map((section) => section.id)).toEqual(["ok"]);
+    expect(planSections(PLAN.entries.filter((entry) => entry.status !== "ok")).map((section) => section.id)).toEqual(["problems"]);
   });
 
   it("draws path, expected, actual and status for every row, text entries without targets", () => {
     const { texts } = render({ status: "ok", ranAt: RAN_AT, plan: PLAN });
-    expect(texts.filter((text) => ["path", "expected", "actual", "status"].includes(text))).toHaveLength(12);
+    expect(texts.filter((text) => ["path", "expected", "actual", "status"].includes(text))).toHaveLength(20);
     const drift = texts.indexOf("~/.local/bin/codex-agent");
     expect(texts.slice(drift, drift + 5)).toEqual([
       "~/.local/bin/codex-agent",
@@ -139,9 +149,10 @@ describe("model", () => {
     ]);
   });
 
-  it("keeps the plan's order among groups without problems and among equal statuses", () => {
+  it("keeps the plan's order among owners and among equal statuses, problems first inside an owner", () => {
     const allOk = PLAN.entries.map((entry) => ({ ...entry, status: "ok" as const }));
     expect(groupByOwner(allOk).map((group) => group.owner)).toEqual(["agents.py", "install.py", "hooks-runbook"]);
+    expect(groupByOwner(PLAN.entries)[2]?.entries.map((entry) => entry.status)).toEqual(["drift", "missing", "ok"]);
     expect(groupByOwner(allOk)[1]?.entries.map((entry) => entry.path)).toEqual(
       PLAN.entries.filter((entry) => entry.owner === "install.py").map((entry) => entry.path),
     );

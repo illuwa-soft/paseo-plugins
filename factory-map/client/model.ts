@@ -4,9 +4,10 @@ export const SCREEN_ID = "factory-map";
 /** The one display name: sidebar row and screen header. */
 export const FACTORY_MAP_TITLE = "팩토리 지도";
 
-export type OwnerGroup = { owner: string; entries: PlanEntry[]; problems: number };
+export type OwnerGroup = { owner: string; entries: PlanEntry[] };
+export type Section = { id: "problems" | "ok"; title: string; count: number; groups: OwnerGroup[] };
 
-/** Problems first, in the order a reader should act on them; `ok` last. */
+/** Problems first, in the order a reader should act on them. */
 const STATUS_RANK: Record<EntryStatus, number> = { drift: 0, missing: 1, "not-link": 2, ok: 3 };
 
 export function statusCounts(entries: readonly PlanEntry[]): { status: EntryStatus; count: number }[] {
@@ -14,26 +15,37 @@ export function statusCounts(entries: readonly PlanEntry[]): { status: EntryStat
 }
 
 /**
- * Entries grouped by `owner`. Inside a group, rows that are not `ok` come first; among groups,
- * those holding any such row come first. Both sorts are stable, so the plan's own order breaks ties.
+ * Entries grouped by `owner`, owners in the order they first appear, rows by status rank. The sort
+ * is stable, so the plan's own order breaks ties.
  */
 export function groupByOwner(entries: readonly PlanEntry[]): OwnerGroup[] {
   const owners: string[] = [];
   entries.forEach((entry) => {
     if (!owners.includes(entry.owner)) owners.push(entry.owner);
   });
-  const groups = owners.map((owner) => {
-    const rows = entries
+  return owners.map((owner) => ({
+    owner,
+    entries: entries
       .filter((entry) => entry.owner === owner)
       .map((entry, index) => ({ entry, index }))
       .sort((a, b) => STATUS_RANK[a.entry.status] - STATUS_RANK[b.entry.status] || a.index - b.index)
-      .map(({ entry }) => entry);
-    return { owner, entries: rows, problems: rows.filter((entry) => entry.status !== "ok").length };
-  });
-  return groups
-    .map((group, index) => ({ group, index }))
-    .sort((a, b) => Number(b.group.problems > 0) - Number(a.group.problems > 0) || a.index - b.index)
-    .map(({ group }) => group);
+      .map(({ entry }) => entry),
+  }));
+}
+
+/**
+ * Every row that is not `ok` above every row that is, each half still grouped by owner, so a
+ * problem in the last owner is never pushed below another owner's healthy rows. Empty halves are
+ * left out.
+ */
+export function planSections(entries: readonly PlanEntry[]): Section[] {
+  const problems = entries.filter((entry) => entry.status !== "ok");
+  const healthy = entries.filter((entry) => entry.status === "ok");
+  const sections: Section[] = [
+    { id: "problems", title: "확인 필요", count: problems.length, groups: groupByOwner(problems) },
+    { id: "ok", title: "정상", count: healthy.length, groups: groupByOwner(healthy) },
+  ];
+  return sections.filter((section) => section.count > 0);
 }
 
 /** `/Users/<name>/…` and `/home/<name>/…` as `~/…`; display only, the plan keeps absolute paths. */
