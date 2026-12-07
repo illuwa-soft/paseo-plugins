@@ -1,15 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { APPROVAL_POLICY_VERSION, APPROVER_NOTE, type ApprovalApproveResult, type ApprovalPrepareResult, type ApprovalTerms, type ApprovalView, type ApproveRefusalCode } from "../../shared/approval";
+import { APPROVAL_POLICY_VERSION, type ApprovalApproveResult, type ApprovalPrepareResult, type ApprovalTerms, type ApprovalView, type ApproveRefusalCode } from "../../shared/approval";
 import type { BindingRecord } from "../binding";
 import { ZodError } from "zod";
 import { MarketError, TokenInvalid, VaultLocked } from "../market-client";
 import { buildCandidate, type JobRead, type RegisteredResearch } from "./candidate";
 import { sha256Text } from "./payload";
 import { approvalIdOf, approvalRoot, CandidateStore, type CandidateRecord } from "./store";
-import { ApprovalLedger, LedgerCorrupt, type ApprovalEvent, type LedgerHooks } from "./ledger";
+import { ApprovalLedger, LEDGER_FILE, LedgerCorrupt, type ApprovalEvent, type LedgerHooks } from "./ledger";
 import { NonceBook, handleMatches } from "./nonce";
 import { evaluate, expiryOf, latestOf, type LatestCandidate } from "./record";
-import { join } from "node:path";
+import { join, relative } from "node:path";
+import { workerRoot } from "../poller";
 
 /** The job GET the preparation reads; it is the only market call this service can make. */
 export interface JobReader { job(id: string): Promise<{ job: Record<string, unknown>; raw: string }> }
@@ -72,6 +73,12 @@ export function approvalService(deps: ApprovalDeps) {
   const now = deps.now ?? (() => new Date());
   const nonces = new NonceBook();
   const ledgerOf = (handle: string) => new ApprovalLedger(ledgerRoot(root(handle)), deps.ledgerHooks);
+  /** Where the damaged ledger is, relative to PASEO_HOME, and how to recover (README, approval ledger). */
+  const ledgerCorruptDetail = (handle: string, line: number) => {
+    const file = relative(join(workerRoot(), "..", ".."), join(ledgerRoot(root(handle)), LEDGER_FILE));
+    return `승인 원장 ${file}의 ${line}번째 줄을 읽지 못했습니다. 파일은 그대로 두었고 승인을 기록하지 않았습니다. `
+      + `복구: 데몬 정지 → 파일을 ${LEDGER_FILE}.corrupt-<시각>으로 이동 → 다시 승인(기존 승인은 무효)`;
+  };
 
   async function readJob(profile: ApprovalProfile, jobId: string): Promise<JobRead> {
     try {
@@ -146,12 +153,14 @@ export function approvalService(deps: ApprovalDeps) {
     if (approvalIdOf(input.handle, jobId) !== input.approvalId) return refuse("nonce_mismatch", "approvalId가 확인 코드의 잡과 다릅니다", true);
 
     // The stored revision is read and verified again; a damaged latest revision is never approved.
+    // Defensive re-check: a new preparation supersedes the nonce, so take() already refuses an older revision.
     let latest: CandidateRecord | null;
     try { latest = await new CandidateStore(root(input.handle), now).latest(jobId); }
     catch { return refuse("candidate_store_corrupt", "저장된 승인 후보를 검증하지 못했습니다. 파일은 그대로 두었습니다", true); }
     if (!latest || latest.revision !== input.revision || latest.payloadHash !== input.payloadHash) {
       return refuse("revision_stale", `최신 승인 후보는 r${latest?.revision ?? "없음"}입니다. 화면을 다시 준비해 최신 revision을 승인하세요`, true);
     }
+    // Defensive re-check against the stored revision; take() already compared with the values it was issued for.
     if (input.amount !== latest.preview.amount) return refuse("amount_mismatch", "다시 입력한 금액이 승인 후보의 정규화 금액과 정확히 같지 않습니다", true);
     if (!handleMatches(input.principalHandle, latest.preview.principal.handle)) return refuse("handle_mismatch", "다시 입력한 @handle이 입찰 명의와 정확히 같지 않습니다", true);
 
@@ -180,6 +189,7 @@ export function approvalService(deps: ApprovalDeps) {
     const evidenceHash = (latest.content.snapshots as { evidenceSha256: string }).evidenceSha256;
     try {
       return await ledgerOf(input.handle).transact<ApprovalApproveResult>((events) => {
+        // Defensive re-check: take() already spends a nonce once, and a restart forgets every nonce.
         if (events.some((event) => event.nonce === input.nonce)) return { event: null, value: refuse("nonce_used", "이미 원장에 기록된 확인 코드입니다", true) };
         const last = latestOf(events, input.approvalId);
         const current = last && evaluate(last, { latest: candidate, binding, now: at });
@@ -188,7 +198,7 @@ export function approvalService(deps: ApprovalDeps) {
           schema: "approval-ledger-v1", kind: "approval", eventId: randomUUID(),
           approvalId: input.approvalId, revision: latest.revision, payloadHash: latest.payloadHash, evidenceHash,
           approverId: `${input.approver.serverId}/${input.approver.connectionId}`,
-          approver: { serverId: input.approver.serverId, connectionId: input.approver.connectionId, verification: "client-supplied", note: APPROVER_NOTE },
+          approver: { serverId: input.approver.serverId, connectionId: input.approver.connectionId, verification: "client-supplied" },
           approvedAt: at.toISOString(), expiresAt: expiry.expiresAt.toISOString(), expiresBy: expiry.by,
           nonce: input.nonce, policyVersion: APPROVAL_POLICY_VERSION, jobId,
           principal: { agentId: principal.agentId, credentialBindingId: principal.credentialBindingId, bindingVerifiedAt: binding.verifiedAt },
@@ -196,7 +206,7 @@ export function approvalService(deps: ApprovalDeps) {
         return { event, value: { status: "approved", created: true, approval: evaluate(event, { latest: candidate, binding, now: at }) } };
       });
     } catch (error) {
-      if (error instanceof LedgerCorrupt) return refuse("ledger_corrupt", `승인 원장 ${error.line}번째 줄을 읽지 못했습니다. 파일은 그대로 두었고 승인을 기록하지 않았습니다`, true);
+      if (error instanceof LedgerCorrupt) return refuse("ledger_corrupt", ledgerCorruptDetail(input.handle, error.line), true);
       return refuse("ledger_write_failed", "승인 원장에 기록하지 못했습니다. 기존 기록은 그대로이며 승인되지 않았습니다", true);
     }
   }

@@ -2,11 +2,12 @@ import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { APPROVER_NOTE, expiryBases } from "../../shared/approval";
+import { expiryBases } from "../../shared/approval";
 import { StateStore } from "../state";
 
 /** The ledger file inside a profile's ledger directory. */
 export const LEDGER_FILE = "approvals.jsonl";
+/** Every stored enum and field below belongs to this version; changing one needs a new version. */
 export const LEDGER_SCHEMA = "approval-ledger-v1";
 
 const hex64 = z.string().regex(/^[0-9a-f]{64}$/);
@@ -26,13 +27,12 @@ export const approvalEvent = z.object({
   payloadHash: hex64,
   /** The candidate's snapshots.evidenceSha256. */
   evidenceHash: hex64,
-  /** `<serverId>/<connectionId>`, both sent by the client. */
+  /** `<serverId>/<connectionId>`, both sent by the client; display text about it is added when shown, never stored. */
   approverId: z.string(),
   approver: z.object({
     serverId: z.string(),
     connectionId: z.string(),
     verification: z.literal("client-supplied"),
-    note: z.literal(APPROVER_NOTE),
   }).strict(),
   approvedAt: iso,
   expiresAt: iso,

@@ -312,7 +312,7 @@ describe("market.approval.approve", () => {
       expect(events).toHaveLength(1);
       expect(events[0]).toMatchObject({
         approvalId: first.approvalId, revision: 1, payloadHash: first.payloadHash, evidenceHash: first.snapshots.evidenceSha256,
-        approverId: "host-1/conn-1", approver: { serverId: "host-1", connectionId: "conn-1", verification: "client-supplied", note: "클라이언트가 보낸 값, 검증된 개인 식별 아님" },
+        approverId: "host-1/conn-1", approver: { serverId: "host-1", connectionId: "conn-1", verification: "client-supplied" },
         approvedAt: iso(0), expiresAt: iso(10 * MINUTE), nonce: first.nonce.value, policyVersion: "approved-bid-v1+approval-record-v1",
         principal: { agentId: AGENT, credentialBindingId: verified.credentialBindingId, bindingVerifiedAt: T0 },
       });
@@ -351,19 +351,26 @@ describe("market.approval.approve", () => {
     } finally { context.recommendations.stop(); }
   });
 
-  it("expires at the entries close or the quote validUntil when earlier, and approves nothing while a time is unknown", async () => {
+  it("expires at the entries close or the quote validUntil when earlier, and approves nothing while a stated time is unreadable", async () => {
     const context = await setup();
     try {
       const market = liveMarket(job(3));
       context.setReader(async () => new MarketClient(TOKEN, market.request));
-      // The fixture job has no entries close: the expiry cannot be determined, so nothing is recorded.
-      const unknown = prepared(await context.service.prepare({ handle, claimKey: context.claimKey, terms }));
-      expect(await context.service.approve(approveInput(unknown))).toMatchObject({ status: "refused", reasons: [{ code: "deadline_unknown" }], nonceConsumed: true });
-      expect(await ledgerText()).toBe("");
+      // The fixture job states no entries close: that is no bound, so the approval lasts the 10 minutes.
+      const open = prepared(await context.service.prepare({ handle, claimKey: context.claimKey, terms }));
+      expect(open.preview.entriesCloseAt).toBeNull();
+      expect(await context.service.approve(approveInput(open))).toMatchObject({ status: "approved", created: true, approval: { expiresAt: iso(10 * MINUTE), expiresBy: "ttl" } });
+      expect(await ledgerEvents()).toHaveLength(1);
+
+      // A stated entries close that is not an absolute time cannot bound the approval: nothing is recorded.
+      market.state.job = job(3, { entriesCloseAt: "2026-12-07T01:30:00" });
+      const unreadable = prepared(await context.service.prepare({ handle, claimKey: context.claimKey, terms }));
+      expect(await context.service.approve(approveInput(unreadable))).toMatchObject({ status: "refused", reasons: [{ code: "deadline_unknown" }], nonceConsumed: true });
+      expect(await ledgerEvents()).toHaveLength(1);
 
       market.state.job = job(3, { entriesCloseAt: iso(4 * MINUTE) });
       const closing = prepared(await context.service.prepare({ handle, claimKey: context.claimKey, terms }));
-      expect(closing.revision).toBe(2);
+      expect(closing.revision).toBe(3);
       expect(await context.service.approve(approveInput(closing))).toMatchObject({ status: "approved", approval: { expiresAt: iso(4 * MINUTE), expiresBy: "entries_close" } });
 
       market.state.job = job(3, { entriesCloseAt: iso(60 * MINUTE), jobKind: "quote" });
@@ -374,8 +381,8 @@ describe("market.approval.approve", () => {
       market.state.job = job(3, { entriesCloseAt: iso(2 * MINUTE) });
       const late = prepared(await context.service.prepare({ handle, claimKey: context.claimKey, terms }));
       context.clock.at = T0 + 2 * MINUTE;
-      expect(await context.service.approve(approveInput(late))).toMatchObject({ status: "refused", reasons: [{ code: "entries_closed" }] });
-      expect(await ledgerEvents()).toHaveLength(2);
+      expect(await context.service.approve(approveInput(late))).toMatchObject({ status: "refused", reasons: [{ code: "deadline_passed" }] });
+      expect(await ledgerEvents()).toHaveLength(3);
       expect(market.posts()).toBe(0);
     } finally { context.recommendations.stop(); }
   });
@@ -391,11 +398,11 @@ describe("market.approval.approve", () => {
       // An SLA change is a new revision; the approval of revision 1 is stale and is not carried over.
       const r2 = prepared(await context.service.prepare({ handle, claimKey: context.claimKey, terms: { ...terms, slaSeconds: 90_000 } }));
       expect(r2).toMatchObject({ revision: 2, created: true, approval: { revision: 1, state: "stale", staleReasons: ["revision_changed"] } });
-      // A nonce of revision 1 cannot approve revision 2, and revision 1 itself is no longer the latest.
+      // A nonce of revision 3 cannot approve revision 2, and the screen of revision 2 lost its nonce to the newer one.
       const stale = prepared(await context.service.prepare({ handle, claimKey: context.claimKey, terms }));
       expect(stale.revision).toBe(3);
       expect(await context.service.approve(approveInput(r2, { nonce: stale.nonce.value }))).toMatchObject({ reasons: [{ code: "nonce_mismatch" }] });
-      expect(await context.service.approve(approveInput(r2))).toMatchObject({ status: "refused", reasons: [{ code: "revision_stale" }], nonceConsumed: true });
+      expect(await context.service.approve(approveInput(r2))).toMatchObject({ status: "refused", reasons: [{ code: "nonce_superseded" }], nonceConsumed: false });
 
       // The job changed on the market after preparation: the fresh GET builds another payload.
       market.state.job = job(3, { entriesCloseAt: iso(120 * MINUTE), description: "바뀐 공고 원문" });
@@ -429,6 +436,25 @@ describe("market.approval.approve", () => {
     } finally { context.recommendations.stop(); }
   });
 
+  it("treats a daemon restart's identity re-check as a new generation: the earlier approval is stale", async () => {
+    const context = await setup();
+    try {
+      const market = liveMarket(job(3, { entriesCloseAt: iso(120 * MINUTE) }));
+      context.setReader(async () => new MarketClient(TOKEN, market.request));
+      const before = prepared(await context.service.prepare({ handle, claimKey: context.claimKey, terms }));
+      expect(await context.service.approve(approveInput(before))).toMatchObject({ status: "approved", created: true });
+
+      // The restarted daemon re-checks the binding: same key and agent, a new verifiedAt.
+      context.setBinding({ ...verified, verifiedAt: T0 + MINUTE });
+      const restarted = context.restart();
+      const after = prepared(await restarted.prepare({ handle, claimKey: context.claimKey, terms }));
+      expect(after).toMatchObject({ revision: 1, created: false, approval: { state: "stale", staleReasons: ["credential_changed"] } });
+      expect(await restarted.approve(approveInput(after))).toMatchObject({ status: "approved", created: true });
+      expect(await ledgerEvents()).toHaveLength(2);
+      expect(market.posts()).toBe(0);
+    } finally { context.recommendations.stop(); }
+  });
+
   it("keeps every existing record when the ledger write fails, and refuses to append to a damaged ledger", async () => {
     const fault = { on: false };
     const context = await setup({ ledgerHooks: { async beforeCommit() { if (fault.on) throw new Error("injected write failure"); } } });
@@ -451,7 +477,12 @@ describe("market.approval.approve", () => {
       await writeFile(ledgerPath(), damaged);
       const blocked = prepared(await context.service.prepare({ handle, claimKey: context.claimKey, terms }));
       expect(blocked).toMatchObject({ ledgerReadable: false, approval: null });
-      expect(await context.service.approve(approveInput(blocked))).toMatchObject({ status: "refused", reasons: [{ code: "ledger_corrupt" }] });
+      const corrupt = await context.service.approve(approveInput(blocked));
+      expect(corrupt).toMatchObject({ status: "refused", reasons: [{ code: "ledger_corrupt" }] });
+      // The refusal names the file relative to PASEO_HOME, the damaged line and the recovery steps.
+      const detail = corrupt.status === "refused" ? corrupt.reasons[0]!.detail : "";
+      expect(detail).toContain(`plugin-data/near-market/approval/${sha256(handle)}/ledger/approvals.jsonl의 2번째 줄`);
+      expect(detail).toContain("approvals.jsonl.corrupt-<시각>");
       expect(await ledgerText()).toBe(damaged);
       expect(market.posts()).toBe(0);
     } finally { context.recommendations.stop(); }

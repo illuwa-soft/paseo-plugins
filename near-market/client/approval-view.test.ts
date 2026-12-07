@@ -125,8 +125,12 @@ describe("approval record (#77)", () => {
     // The server said approved, but the client clock is already past the expiry.
     expect(approvalStatusLines(view, new Date(T0 + 10 * 60_000))).toEqual(expired);
     expect(approvalStatusLines(view, new Date(Number.NaN))).toEqual(expired);
+    // A job that states no entries close says so; an unknown one (not passed) adds nothing.
+    expect(approvalStatusLines(view, new Date(T0 + 61_000), null)[0]).toEqual({ text: "승인됨 · 만료 2026-12-07 01:10 UTC (승인 후 10분, 약 9분 남음) · 응모 마감 없음(공고에 없음) · 입찰 제출은 아직 없습니다", tone: "statusSuccess" });
+    expect(approvalStatusLines({ ...view, state: "expired" }, new Date(T0), null)[0]!.text).toBe("승인 만료 2026-12-07 01:10 UTC (승인 후 10분). 다시 승인해야 합니다. · 응모 마감 없음(공고에 없음)");
+    expect(approvalStatusLines(view, new Date(T0 + 61_000), "2026-12-09T00:00:00Z")).toEqual(approvalStatusLines(view, new Date(T0 + 61_000)));
     expect(approvalStatusLines({ ...view, state: "stale", staleReasons: ["revision_changed", "credential_changed"] }, new Date(T0))).toEqual([
-      { text: "이전 승인 무효(stale): 승인 뒤 내용이 바뀌어 새 revision이 생김, 키 교체 또는 명의 재확인. 다시 쓰지 않으며 새 revision을 다시 승인해야 합니다.", tone: "statusWarning" },
+      { text: "이전 승인 무효(stale): 승인 뒤 내용이 바뀌어 새 revision이 생김, 키 교체 또는 데몬 재시작 뒤 명의 재확인. 다시 쓰지 않으며 새 revision을 다시 승인해야 합니다.", tone: "statusWarning" },
       APPROVER_LINE,
     ]);
   });

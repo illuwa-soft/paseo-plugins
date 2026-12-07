@@ -2,7 +2,7 @@ import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { APPROVAL_POLICY_VERSION, APPROVER_NOTE } from "../../shared/approval";
+import { APPROVAL_POLICY_VERSION } from "../../shared/approval";
 import { ApprovalLedger, LedgerCorrupt, LEDGER_FILE, type ApprovalEvent } from "./ledger";
 
 let root: string;
@@ -15,7 +15,7 @@ afterEach(async () => {
 const event = (index: number): ApprovalEvent => ({
   schema: "approval-ledger-v1", kind: "approval", eventId: `33333333-3333-4333-8333-${String(index).padStart(12, "0")}`, approvalId: "f".repeat(32), revision: index,
   payloadHash: "a".repeat(64), evidenceHash: "e".repeat(64), approverId: "host-1/conn-1",
-  approver: { serverId: "host-1", connectionId: "conn-1", verification: "client-supplied", note: APPROVER_NOTE },
+  approver: { serverId: "host-1", connectionId: "conn-1", verification: "client-supplied" },
   approvedAt: "2026-12-07T01:00:00.000Z", expiresAt: "2026-12-07T01:10:00.000Z", expiresBy: "ttl", nonce: `nonce-${index}`,
   policyVersion: APPROVAL_POLICY_VERSION, jobId: "job-1",
   principal: { agentId: "agent-1", credentialBindingId: "22222222-2222-4222-8222-222222222222", bindingVerifiedAt: 1 },
@@ -72,6 +72,9 @@ describe("ApprovalLedger", () => {
     await expect(append(ledger, withHeader)).rejects.toThrow();
     const nested = { ...event(1), approver: { ...event(1).approver, cookie: "c" } } as unknown as ApprovalEvent;
     await expect(append(ledger, nested)).rejects.toThrow();
+    // Display text is never stored, so rewording it cannot turn stored lines into corrupt ones.
+    const noted = { ...event(1), approver: { ...event(1).approver, note: "표시 문구" } } as unknown as ApprovalEvent;
+    await expect(append(ledger, noted)).rejects.toThrow();
     expect(await ledger.read()).toEqual([]);
   });
 

@@ -15,7 +15,7 @@ describe("NonceBook", () => {
     const issued = book.issue(scope, T0);
     expect(issued.value).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(issued.expiresAt).toBe(T0 + 10 * 60_000);
-    expect(book.issue(scope, T0).value).not.toBe(issued.value);
+    expect(new NonceBook().issue(scope, T0).value).not.toBe(issued.value);
     expect(book.take(present(issued.value), T0 + 1)).toEqual({ ok: true, scope: expect.objectContaining(scope) });
     expect(book.take(present(issued.value), T0 + 2)).toMatchObject({ ok: false, reasons: [{ code: "nonce_used" }] });
   });
@@ -30,6 +30,19 @@ describe("NonceBook", () => {
     expect(book.take(present(issued.value), T0 + 10 * 60_000)).toMatchObject({ ok: false, reasons: [{ code: "nonce_expired" }] });
     // A restart is a new book: every earlier nonce is unknown.
     expect(new NonceBook().take(present(issued.value), T0)).toMatchObject({ ok: false, reasons: [{ code: "nonce_unknown" }] });
+  });
+
+  it("voids an unused nonce once the same approval's screen gets a new one", () => {
+    const book = new NonceBook();
+    const first = book.issue(scope, T0);
+    const other = book.issue({ ...scope, approvalId: "0".repeat(32) }, T0);
+    const second = book.issue({ ...scope, revision: 3 }, T0 + 1);
+    expect(book.take(present(first.value), T0 + 2)).toMatchObject({ ok: false, reasons: [{ code: "nonce_superseded" }] });
+    // Another approval's nonce stays usable, and a spent nonce is still reported as used.
+    expect(book.take({ ...present(other.value), approvalId: "0".repeat(32) }, T0 + 2)).toMatchObject({ ok: true });
+    expect(book.take(present(second.value, { revision: 3 }), T0 + 2)).toMatchObject({ ok: true });
+    book.issue(scope, T0 + 3);
+    expect(book.take(present(second.value, { revision: 3 }), T0 + 4)).toMatchObject({ ok: false, reasons: [{ code: "nonce_used" }] });
   });
 
   it("refuses re-typed values that are not exactly the revision's, and keeps the nonce for a corrected try", () => {

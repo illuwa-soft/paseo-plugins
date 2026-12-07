@@ -114,10 +114,10 @@ export const APPROVAL_RECORD_POLICY = {
 /** The policy version written with every approval event. */
 export const APPROVAL_POLICY_VERSION = `${APPROVAL_POLICY.version}+${APPROVAL_RECORD_POLICY.version}`;
 
-/** Written next to every approver: the connection id comes from the client and identifies no person. */
+/** Shown next to every approver (display only, never stored): the ids come from the client and identify no person. */
 export const APPROVER_NOTE = "클라이언트가 보낸 값, 검증된 개인 식별 아님";
 
-/** Which bound ended the approval first. */
+/** Which bound ended the approval first. Stored in the ledger: change only together with a new LEDGER_SCHEMA version. */
 export const expiryBases = ["ttl", "entries_close", "quote_deadline", "quote_valid_until"] as const;
 export type ExpiryBasis = typeof expiryBases[number];
 
@@ -127,7 +127,14 @@ export const staleReasons = [
 ] as const;
 export type StaleReason = typeof staleReasons[number];
 
-/** A recorded approval as the server evaluates it now. */
+/**
+ * A recorded approval as the server evaluates it now.
+ *
+ * Contract for the bid step (#78): the key that a bid consumes, and compares-and-sets on, is the
+ * event's `eventId`, never the job-level `approvalId`, which every revision and re-approval share.
+ * `evaluate` has no notion of consumption: #78 must append a consumption event to the same ledger
+ * and extend `evaluate` to treat a consumed approval as no longer usable.
+ */
 export const approvalView = z.object({
   eventId: z.string(),
   approvalId: z.string(),
@@ -180,9 +187,9 @@ export const prepareApproval = defineRpc({
 
 /** Why an approval was not recorded. */
 export const approveRefusalCodes = [
-  "nonce_unknown", "nonce_used", "nonce_expired", "nonce_mismatch", "amount_mismatch", "handle_mismatch", "approver_invalid",
+  "nonce_unknown", "nonce_used", "nonce_superseded", "nonce_expired", "nonce_mismatch", "amount_mismatch", "handle_mismatch", "approver_invalid",
   "revision_stale", "payload_changed", "candidate_store_corrupt", "identity_needs_check", "credential_changed", "job_unavailable",
-  "candidate_refused", "deadline_unknown", "entries_closed", "clock_unknown", "ledger_corrupt", "ledger_write_failed",
+  "candidate_refused", "deadline_unknown", "deadline_passed", "clock_unknown", "ledger_corrupt", "ledger_write_failed",
 ] as const;
 export type ApproveRefusalCode = typeof approveRefusalCodes[number];
 

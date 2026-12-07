@@ -6,7 +6,7 @@ Open NEAR Market from the sidebar header row (Store icon), the Command Center, o
 
 The sidebar row and the screen provide the SDK host connection after daemon startup. Settings contain the handle, Bitwarden folder (default `env/near_market/illuwa-soft`) and item name, provider, optional model, mode and polling interval. An empty model resolves the provider's selectable default before any assignment intent is written; unavailable defaults stop the poll and send a notification. Tokens stay in the host's unlocked `rbw` vault, never in client settings.
 
-State lives in `$PASEO_HOME/plugin-data/near-market/state.json`. Writes use an exclusive directory lock, file fsync, atomic rename and directory fsync. Interrupted intents and failed agent creation become `uncertain`; they never recreate an agent automatically. Competition assignments are blocked.
+State lives in `$PASEO_HOME/plugin-data/near-market/state.json`. Writes use an exclusive directory lock, file fsync, atomic rename and directory fsync. Interrupted intents and failed agent creation become `uncertain`; they never recreate an agent automatically. Competition assignments are blocked. Explicit bid approvals are appended to `$PASEO_HOME/plugin-data/near-market/approval/<sha256(handle)>/ledger/approvals.jsonl` under the same lock; if it is reported damaged (`ledger_corrupt`), stop the daemon, move the file to `approvals.jsonl.corrupt-<timestamp>` and approve again, since earlier approvals no longer count.
 
 ## Rework and redo
 

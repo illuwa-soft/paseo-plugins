@@ -117,6 +117,7 @@ export function previewLines(result: Extract<ApprovalPrepareResult, { status: "p
 const approveRefusals: Record<ApproveRefusalCode, string> = {
   nonce_unknown: "확인 코드를 알 수 없음",
   nonce_used: "이미 쓴 확인 코드",
+  nonce_superseded: "새 확인 코드가 발급되어 무효",
   nonce_expired: "확인 코드 만료",
   nonce_mismatch: "다른 승인 후보의 확인 코드",
   amount_mismatch: "다시 입력한 금액 불일치",
@@ -130,7 +131,7 @@ const approveRefusals: Record<ApproveRefusalCode, string> = {
   job_unavailable: "잡 최신 정보 조회 실패",
   candidate_refused: "승인 후보 조건 불충족",
   deadline_unknown: "기한을 확인할 수 없음",
-  entries_closed: "기한이 이미 지남",
+  deadline_passed: "기한이 이미 지남",
   clock_unknown: "현재 시각을 확인할 수 없음",
   ledger_corrupt: "승인 원장 손상",
   ledger_write_failed: "승인 원장 기록 실패",
@@ -141,7 +142,7 @@ const staleLabels: Record<StaleReason, string> = {
   revision_changed: "승인 뒤 내용이 바뀌어 새 revision이 생김",
   candidate_store_corrupt: "저장된 승인 후보 검증 실패",
   identity_not_verified: "에이전트 명의가 verified가 아님",
-  credential_changed: "키 교체 또는 명의 재확인",
+  credential_changed: "키 교체 또는 데몬 재시작 뒤 명의 재확인",
   policy_changed: "정책 버전 변경",
   clock_unknown: "현재 시각 확인 불가",
 };
@@ -157,8 +158,9 @@ const utcMinute = (at: string) => `${new Date(at).toISOString().slice(0, 16).rep
 /**
  * The approval state lines. The server's state is shown as is, except that an approval the client
  * clock already sees past its expiry is shown as expired: the display never extends an approval.
+ * A job that states no entries close (null) says so next to the expiry.
  */
-export function approvalStatusLines(view: ApprovalView | null, now: Date): Line[] {
+export function approvalStatusLines(view: ApprovalView | null, now: Date, entriesCloseAt?: string | null): Line[] {
   if (!view) return [{ text: "승인 기록 없음 · 아래에서 금액과 @handle을 다시 입력해 승인하세요.", tone: "foregroundMuted" }];
   const head = `r${view.revision} 승인 ${utcMinute(view.approvedAt)} · 승인자 ${view.approverId}(클라이언트가 보낸 값, 검증된 개인 식별 아님)`;
   if (view.state === "stale") {
@@ -168,14 +170,15 @@ export function approvalStatusLines(view: ApprovalView | null, now: Date): Line[
     ];
   }
   const left = Date.parse(view.expiresAt) - now.getTime();
+  const close = entriesCloseAt === null ? " · 응모 마감 없음(공고에 없음)" : "";
   if (view.state === "expired" || !(left > 0)) {
     return [
-      { text: `승인 만료 ${utcMinute(view.expiresAt)} (${expiryBasisLabel(view.expiresBy)}). 다시 승인해야 합니다.`, tone: "statusWarning" },
+      { text: `승인 만료 ${utcMinute(view.expiresAt)} (${expiryBasisLabel(view.expiresBy)}). 다시 승인해야 합니다.${close}`, tone: "statusWarning" },
       { text: head, tone: "foregroundMuted" },
     ];
   }
   return [
-    { text: `승인됨 · 만료 ${utcMinute(view.expiresAt)} (${expiryBasisLabel(view.expiresBy)}, 약 ${Math.ceil(left / 60_000)}분 남음) · 입찰 제출은 아직 없습니다`, tone: "statusSuccess" },
+    { text: `승인됨 · 만료 ${utcMinute(view.expiresAt)} (${expiryBasisLabel(view.expiresBy)}, 약 ${Math.ceil(left / 60_000)}분 남음)${close} · 입찰 제출은 아직 없습니다`, tone: "statusSuccess" },
     { text: head, tone: "foregroundMuted" },
   ];
 }

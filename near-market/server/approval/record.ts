@@ -7,20 +7,24 @@ const ABSOLUTE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{
 const instant = (value: string | null): number | null => value !== null && ABSOLUTE.test(value) && !Number.isNaN(Date.parse(value)) ? Date.parse(value) : null;
 
 export type Expiry = { ok: true; expiresAt: Date; by: ExpiryBasis }
-  | { ok: false; code: "clock_unknown" | "deadline_unknown" | "entries_closed"; detail: string };
+  | { ok: false; code: "clock_unknown" | "deadline_unknown" | "deadline_passed"; detail: string };
 
 /**
- * When an approval given at `approvedAt` expires: the earliest of approvedAt + 10 minutes, the
- * job's entries close, a quote's deadline and a quote's validUntil. Every bound must be a known
- * absolute time; a missing or unreadable one, an unreadable clock or a bound already passed
- * refuses the approval instead of guessing.
+ * When an approval given at `approvedAt` expires: the earliest of approvedAt + 10 minutes and every
+ * known deadline: the job's entries close, a quote's deadline and a quote's validUntil. An entries
+ * close or quote deadline the job does not state (null) is not a bound, and the 10 minutes apply.
+ * A stated time that is not a readable absolute time, a quote without validUntil, an unreadable
+ * clock or a bound already passed refuses the approval instead of guessing.
  */
 export function expiryOf(approvedAt: Date, preview: Pick<ApprovalPreview, "entriesCloseAt" | "quote" | "quoteDeadlineAt" | "validUntil">): Expiry {
   const now = approvedAt.getTime();
   if (!Number.isFinite(now)) return { ok: false, code: "clock_unknown", detail: "현재 시각을 확인하지 못했습니다" };
-  const entries = instant(preview.entriesCloseAt);
-  if (entries === null) return { ok: false, code: "deadline_unknown", detail: `응모 마감 시각을 확인하지 못했습니다(${preview.entriesCloseAt ?? "없음"})` };
-  const bounds: { at: number; by: ExpiryBasis }[] = [{ at: now + APPROVAL_RECORD_POLICY.ttlMs, by: "ttl" }, { at: entries, by: "entries_close" }];
+  const bounds: { at: number; by: ExpiryBasis }[] = [{ at: now + APPROVAL_RECORD_POLICY.ttlMs, by: "ttl" }];
+  if (preview.entriesCloseAt !== null) {
+    const entries = instant(preview.entriesCloseAt);
+    if (entries === null) return { ok: false, code: "deadline_unknown", detail: `응모 마감 시각을 읽지 못했습니다(${preview.entriesCloseAt})` };
+    bounds.push({ at: entries, by: "entries_close" });
+  }
   if (preview.quote) {
     if (preview.quoteDeadlineAt !== null) {
       const deadline = instant(preview.quoteDeadlineAt);
@@ -33,7 +37,7 @@ export function expiryOf(approvedAt: Date, preview: Pick<ApprovalPreview, "entri
   }
   // The first bound wins a tie, so the order above decides which basis is shown.
   const first = bounds.reduce((earliest, bound) => bound.at < earliest.at ? bound : earliest);
-  if (first.at <= now) return { ok: false, code: "entries_closed", detail: `이미 지난 기한입니다(${new Date(first.at).toISOString()}, ${first.by})` };
+  if (first.at <= now) return { ok: false, code: "deadline_passed", detail: `이미 지난 기한입니다(${new Date(first.at).toISOString()}, ${first.by})` };
   return { ok: true, expiresAt: new Date(first.at), by: first.by };
 }
 
@@ -58,6 +62,8 @@ export function evaluate(event: ApprovalEvent, context: Evaluation): ApprovalVie
   if (latest === "corrupt") reasons.push("candidate_store_corrupt");
   else if (latest === null || latest.revision !== event.revision || latest.payloadHash !== event.payloadHash) reasons.push("revision_changed");
   if (binding?.status !== "verified") reasons.push("identity_not_verified");
+  // verifiedAt stands in for the re-check generation: any re-check, including the one every daemon
+  // restart runs, gives a new verifiedAt, so an approval never outlives the check it was given under.
   else if (binding.credentialBindingId !== event.principal.credentialBindingId || binding.agentId !== event.principal.agentId
     || binding.verifiedAt !== event.principal.bindingVerifiedAt) reasons.push("credential_changed");
   if (event.policyVersion !== APPROVAL_POLICY_VERSION) reasons.push("policy_changed");

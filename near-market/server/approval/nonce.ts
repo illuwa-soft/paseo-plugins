@@ -13,7 +13,7 @@ export interface NonceScope {
   principalHandle: string;
 }
 
-interface Grant extends NonceScope { expiresAt: number; used: boolean }
+interface Grant extends NonceScope { expiresAt: number; used: boolean; superseded: boolean }
 
 export interface Presented {
   handle: string;
@@ -25,7 +25,7 @@ export interface Presented {
   principalHandle: string;
 }
 
-export type NonceRefusal = { code: "nonce_unknown" | "nonce_used" | "nonce_expired" | "nonce_mismatch" | "amount_mismatch" | "handle_mismatch"; detail: string };
+export type NonceRefusal = { code: "nonce_unknown" | "nonce_used" | "nonce_superseded" | "nonce_expired" | "nonce_mismatch" | "amount_mismatch" | "handle_mismatch"; detail: string };
 export type Taken = { ok: true; scope: NonceScope } | { ok: false; reasons: NonceRefusal[] };
 
 /** A typed handle may carry one leading "@"; nothing else is trimmed or case-folded. */
@@ -45,9 +45,11 @@ export class NonceBook {
   issue(scope: NonceScope, now: number): { value: string; expiresAt: number } {
     // Spent and expired grants are kept one extra lifetime so a late reuse is reported as such.
     for (const [value, grant] of this.grants) if (grant.expiresAt + APPROVAL_RECORD_POLICY.nonceTtlMs <= now) this.grants.delete(value);
+    // Only the latest screen of an approval can approve: an unused nonce issued before it is void.
+    for (const grant of this.grants.values()) if (grant.handle === scope.handle && grant.approvalId === scope.approvalId && !grant.used) grant.superseded = true;
     const value = randomBytes(32).toString("base64url");
     const expiresAt = now + APPROVAL_RECORD_POLICY.nonceTtlMs;
-    this.grants.set(value, { ...scope, expiresAt, used: false });
+    this.grants.set(value, { ...scope, expiresAt, used: false, superseded: false });
     return { value, expiresAt };
   }
 
@@ -60,6 +62,7 @@ export class NonceBook {
     const grant = this.grants.get(presented.nonce);
     if (!grant) return { ok: false, reasons: [{ code: "nonce_unknown", detail: "이 화면에 발급한 확인 코드가 아닙니다(데몬 재시작 뒤이거나 다른 화면의 코드)" }] };
     if (grant.used) return { ok: false, reasons: [{ code: "nonce_used", detail: "이미 쓴 확인 코드입니다" }] };
+    if (grant.superseded) return { ok: false, reasons: [{ code: "nonce_superseded", detail: "같은 승인 후보에 새 확인 코드가 발급되어 이 코드는 무효입니다. 최신 화면에서 승인하세요" }] };
     if (now >= grant.expiresAt) return { ok: false, reasons: [{ code: "nonce_expired", detail: `확인 코드가 ${new Date(grant.expiresAt).toISOString()}에 만료되었습니다` }] };
     if (grant.handle !== presented.handle || grant.approvalId !== presented.approvalId || grant.revision !== presented.revision || grant.payloadHash !== presented.payloadHash) {
       return { ok: false, reasons: [{ code: "nonce_mismatch", detail: "확인 코드가 발급된 승인 후보(revision·payloadHash)와 다릅니다" }] };

@@ -44,7 +44,7 @@ function ApprovalRecord({ handle, hostId, prepared, colors }: { handle: string; 
   return <View style={{ gap: 4, padding: 8, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
     <Text style={{ fontSize: 12, fontWeight: "600", color: colors.foreground }}>명시 승인</Text>
     {reentry && <Text style={{ fontSize: 12, lineHeight: 18, color: colors[reentry.tone] }}>{reentry.text}</Text>}
-    {approvalStatusLines(view, new Date()).map((line, index) => <Text key={index} style={{ fontSize: 12, lineHeight: 18, color: colors[line.tone] }}>{line.text}</Text>)}
+    {approvalStatusLines(view, new Date(), prepared.preview.entriesCloseAt).map((line, index) => <Text key={index} style={{ fontSize: 12, lineHeight: 18, color: colors[line.tone] }}>{line.text}</Text>)}
     <SettingsInput label="금액 다시 입력 (USDC)" hint={`위 제안 금액을 그대로 입력합니다: ${prepared.preview.amount}`} initialValue={form.amount}
       onChangeText={(amount) => setForm((current) => ({ ...current, amount }))} />
     <SettingsInput label="@handle 다시 입력" hint={`입찰 명의를 그대로 입력합니다: @${prepared.preview.principal.handle}`} initialValue={form.principalHandle}

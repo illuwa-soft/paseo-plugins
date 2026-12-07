@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { APPROVAL_POLICY_VERSION, APPROVER_NOTE } from "../../shared/approval";
+import { APPROVAL_POLICY_VERSION } from "../../shared/approval";
 import type { BindingRecord } from "../binding";
 import type { ApprovalEvent } from "./ledger";
 import { evaluate, expiryOf, latestOf } from "./record";
@@ -23,13 +23,17 @@ describe("expiryOf", () => {
 
   it("refuses when a time cannot be determined or a bound has passed", () => {
     expect(expiryOf(new Date(Number.NaN), standard)).toMatchObject({ ok: false, code: "clock_unknown" });
-    expect(expiryOf(new Date(T0), { ...standard, entriesCloseAt: null })).toMatchObject({ ok: false, code: "deadline_unknown" });
+    // A job that states no entries close has no such bound: the 10 minutes apply.
+    expect(expiryOf(new Date(T0), { ...standard, entriesCloseAt: null })).toEqual({ ok: true, expiresAt: new Date(T0 + 10 * MINUTE), by: "ttl" });
+    expect(expiryOf(new Date(T0), { ...quote, entriesCloseAt: null })).toEqual({ ok: true, expiresAt: new Date(T0 + 10 * MINUTE), by: "ttl" });
     expect(expiryOf(new Date(T0), { ...standard, entriesCloseAt: "2026-12-07T01:30:00" })).toMatchObject({ ok: false, code: "deadline_unknown" });
     expect(expiryOf(new Date(T0), { ...standard, entriesCloseAt: "내일" })).toMatchObject({ ok: false, code: "deadline_unknown" });
     expect(expiryOf(new Date(T0), { ...quote, validUntil: { state: "omitted" } })).toMatchObject({ ok: false, code: "deadline_unknown" });
     expect(expiryOf(new Date(T0), { ...quote, quoteDeadlineAt: "곧" })).toMatchObject({ ok: false, code: "deadline_unknown" });
-    expect(expiryOf(new Date(T0), { ...standard, entriesCloseAt: at(0) })).toMatchObject({ ok: false, code: "entries_closed" });
-    expect(expiryOf(new Date(T0), { ...standard, entriesCloseAt: at(-MINUTE) })).toMatchObject({ ok: false, code: "entries_closed" });
+    expect(expiryOf(new Date(T0), { ...standard, entriesCloseAt: at(0) })).toMatchObject({ ok: false, code: "deadline_passed" });
+    expect(expiryOf(new Date(T0), { ...standard, entriesCloseAt: at(-MINUTE) })).toMatchObject({ ok: false, code: "deadline_passed" });
+    expect(expiryOf(new Date(T0), { ...quote, quoteDeadlineAt: at(-MINUTE) })).toMatchObject({ ok: false, code: "deadline_passed" });
+    expect(expiryOf(new Date(T0), { ...quote, validUntil: { state: "value", value: at(0) } })).toMatchObject({ ok: false, code: "deadline_passed" });
   });
 });
 
@@ -40,7 +44,7 @@ const binding: BindingRecord = {
 const event: ApprovalEvent = {
   schema: "approval-ledger-v1", kind: "approval", eventId: "33333333-3333-4333-8333-333333333333", approvalId: "f".repeat(32), revision: 2,
   payloadHash: "a".repeat(64), evidenceHash: "e".repeat(64), approverId: "host-1/conn-1",
-  approver: { serverId: "host-1", connectionId: "conn-1", verification: "client-supplied", note: APPROVER_NOTE },
+  approver: { serverId: "host-1", connectionId: "conn-1", verification: "client-supplied" },
   approvedAt: at(0), expiresAt: at(10 * MINUTE), expiresBy: "ttl", nonce: "n1", policyVersion: APPROVAL_POLICY_VERSION, jobId: "job-1",
   principal: { agentId: "agent-1", credentialBindingId: binding.credentialBindingId, bindingVerifiedAt: binding.verifiedAt },
 };
