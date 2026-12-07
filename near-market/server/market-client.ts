@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { ASSIGNMENTS_PAGE_SIZE, assignmentsPagePath, MARKET_API_BASE, type Config } from "../shared/contracts";
+import { boardPagePath } from "../shared/recommendation";
 
 const run = promisify(execFile);
 const optionalText = z.string().nullish();
@@ -47,6 +48,10 @@ export const MAX_THREAD_PAGES = 20;
 export class MarketError extends Error {
   constructor(readonly status: number, readonly retryAfterMs: number) { super(`market_http_${status}`); }
 }
+/** One board page as the market sent it: the request URL (no credentials), HTTP status and raw body. */
+export interface BoardPageResponse { url: string; status: number; body: string }
+/** The read-only board reader the recommendation collector uses; it has no write method. */
+export interface BoardSource { boardPage(offset: number): Promise<BoardPageResponse> }
 export class VaultLocked extends Error { constructor() { super("vault_locked"); } }
 export class TokenInvalid extends Error { constructor() { super("vault_token_invalid"); } }
 
@@ -105,6 +110,19 @@ export class MarketClient implements Market {
       bids.push(...page.bids);
       if (page.bids.length < 100 || bids.length >= page.total) return { bids, total: page.total };
     }
+  }
+  /** A board page GET that never throws on an HTTP status, so a run can record it; network errors throw. */
+  async boardPage(offset: number): Promise<BoardPageResponse> {
+    const url = `${MARKET_API_BASE}${boardPagePath(offset)}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30_000);
+    try {
+      const response = await this.request(url, {
+        method: "GET", redirect: "error", signal: controller.signal,
+        headers: { Authorization: `Bearer ${this.token}`, Accept: "application/json" },
+      });
+      return { url, status: response.status, body: await response.text() };
+    } finally { clearTimeout(timer); }
   }
   async start(id: string): Promise<void> { await this.call(`assignments/${id}/start`, {}); }
   async message(id: string, round: number): Promise<void> {

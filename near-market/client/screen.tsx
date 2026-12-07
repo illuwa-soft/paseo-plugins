@@ -6,6 +6,7 @@ import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { openMarketWorkspace, queryProfiles, readDashboard, startRework, type JobStatus, type ProfileStatus } from "../shared/contracts";
 import { phaseLabel } from "./status";
+import { Recommendations } from "./recommendations";
 
 type Colors = PluginSurfaceProps["theme"]["colors"];
 const filters = [
@@ -211,5 +212,6 @@ export function MarketScreen({ theme, layout, navigation, host }: PluginSurfaceP
           </View>}
         </View>)}
     </View>}
+    {selected && <Recommendations key={`recommendations:${selected.handle}`} handle={selected.handle} hostId={host.id} colors={colors} />}
   </ScrollView>;
 }
