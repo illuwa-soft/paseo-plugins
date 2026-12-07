@@ -57,10 +57,11 @@ export const JUDGMENT_CHOICES: Record<JudgmentGate, { value: string; label: stri
   paid_work: [{ value: "pass", label: "유상 작업 맞음" }, { value: "hold", label: "확인 필요" }, { value: "exclude", label: "유상 작업 아님" }],
   eligibility: [{ value: "pass", label: "수행 자격 있음" }, { value: "hold", label: "확인 필요" }, { value: "exclude", label: "자격 없음" }],
   delivery_terms: [{ value: "pass", label: "납품 조건 명확" }, { value: "hold", label: "확인 필요" }, { value: "exclude", label: "수용 불가" }],
+  schedule: [{ value: "pass", label: "기한 안 납품 가능" }, { value: "hold", label: "기한·선정 기간 확인 필요" }, { value: "exclude", label: "기한 경과·납품 불가" }],
   lane: [{ value: "one_off", label: "일회성" }, { value: "operated", label: "운영형" }],
   followup: [{ value: "strong", label: "후속 강함" }, { value: "weak", label: "후속 약함" }, { value: "none", label: "후속 없음" }],
 };
-export const GATE_TITLES: Record<JudgmentGate, string> = { paid_work: "유상 작업", eligibility: "수행 자격", delivery_terms: "납품 조건", lane: "lane", followup: "후속" };
+export const GATE_TITLES: Record<JudgmentGate, string> = { paid_work: "유상 작업", eligibility: "수행 자격", delivery_terms: "납품 조건", schedule: "납품 기한·선정 기간", lane: "lane", followup: "후속" };
 
 /** The latest stored judgment per gate, as the engine reads it. */
 export function latestChoices(judgments: readonly SemanticJudgment[]): Record<JudgmentGate, string> {
@@ -125,6 +126,9 @@ export function jobPayload(draft: JobDraft, stored: JobInputs | undefined, now: 
 // ---------------------------------------------------------------------------------------------
 // Myself commitments
 // ---------------------------------------------------------------------------------------------
+
+/** An empty container field is an unknown usage the capacity gate holds on, not "no containers". */
+export const CONTAINER_UNITS_HINT = "사용하지 않으면 0을 입력합니다. 비워 두면 미확인으로 보고 용량 판정을 보류합니다";
 
 export interface CommitmentDraft { id: string; label: string; hours: string; containerUnits: string }
 export interface MyselfDraft { commitments: CommitmentDraft[]; complete: boolean }

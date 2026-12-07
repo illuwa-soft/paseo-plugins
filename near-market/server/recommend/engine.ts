@@ -124,13 +124,19 @@ function postAward(lines: CostLine[], kind: "time" | "container"): string | null
   return sumDecimal(relevant.map((line) => line.high as string));
 }
 
+const SCHEDULE_NEXT = ["본문 납품 기한 또는 제안 납품기간·선정 가능 기간의 일정 의미 판정"];
+
 /**
- * The schedule and capacity gate. A passed deadline excludes. Otherwise it holds until the Myself list
- * is confirmed complete and the settings give limits; with them it checks the scenario where every
- * commitment and this candidate are selected at once, at the candidate's high estimate.
+ * The schedule and capacity gate. A passed entry or quote deadline, or a stored schedule judgment that
+ * excludes (e.g. a passed delivery deadline in the body), excludes. Otherwise it holds until the Myself
+ * list is confirmed complete and the settings give limits; with them it checks the scenario where every
+ * commitment and this candidate are selected at once, at the candidate's high estimate. Hours that fit
+ * are not evidence of delivery in time, so it passes only with a stored schedule judgment that passes,
+ * and only when every pending bid's selection timing and SLA are known the same way.
  */
 function scheduleCapacity(job: BoardJob, at: number, inputs: OperatorInputs, own: EngineJobInputs | undefined,
-  economics: EconomicsSnapshot | null, workload: Workload | null): { gate: GateResult; scenario: string | null } {
+  economics: EconomicsSnapshot | null, workload: Workload | null, list: SemanticJudgment[],
+  judgments: Record<string, SemanticJudgment[]>): { gate: GateResult; scenario: string | null } {
   const deadlines = (["entriesCloseAt", "quoteDeadlineAt"] as const).map((field) => [field, text(job, field)] as const)
     .filter((entry): entry is readonly [typeof entry[0], string] => entry[1] !== null);
   const unreadable = deadlines.find(([, value]) => Number.isNaN(Date.parse(value)));
@@ -138,6 +144,10 @@ function scheduleCapacity(job: BoardJob, at: number, inputs: OperatorInputs, own
   const noDeadline = deadlines.length === 0 ? ", 일반 마감 없음은 마감 없음이 아님" : "";
   if (passed) return { gate: gate("schedule_capacity", "exclude", "structured", `마감 경과: ${passed[0]} ${passed[1]}`), scenario: null };
   if (unreadable) return { gate: gate("schedule_capacity", "hold", "structured", `마감 시각 해석 불가: ${unreadable[0]}`, ["공고 마감 확인"]), scenario: null };
+  const schedule = judgment(list, "schedule");
+  if (schedule?.choice === "exclude") {
+    return { gate: gate("schedule_capacity", "exclude", `judgment:${schedule.source}`, `일정 제외: ${schedule.reason}`), scenario: null };
+  }
   const myself = inputs.myself;
   if (!myself?.complete) {
     return { gate: gate("schedule_capacity", "hold", "policy", `용량 확인 필요: Myself 진행 중 약정 전체 입력 확인 없음(capacityComplete=false)${noDeadline}`,
@@ -174,6 +184,11 @@ function scheduleCapacity(job: BoardJob, at: number, inputs: OperatorInputs, own
     if (boxes === null) {
       return { gate: gate("schedule_capacity", "hold", "policy", `용량 확인 필요: ${label} ${item.jobId} 컨테이너 사용량 미확인`, [`${item.jobId}의 선정 후 컨테이너 견적(high)`]), scenario: null };
     }
+    // A pending bid may be selected at any time before its own SLA ends; without a reading of that, the overlap is unknown.
+    if (item.kind === "bid" && judgment(judgments[item.jobId] ?? [], "schedule")?.choice !== "pass") {
+      return { gate: gate("schedule_capacity", "hold", "policy", `용량 확인 필요: ${label} ${item.jobId} 선정 시점·납품 SLA 미확인`,
+        [`${item.jobId}의 일정 의미 판정(선정 시점·납품 SLA)`]), scenario: null };
+    }
     agentHours.push(time);
     agentContainers.push(boxes);
   }
@@ -185,17 +200,34 @@ function scheduleCapacity(job: BoardJob, at: number, inputs: OperatorInputs, own
     return { gate: gate("schedule_capacity", "hold", "policy", `capacity_hold: ${scenario} 초과(입찰 자동 철회 없음)`,
       ["가용 시간 확보 또는 약정 종료 확인"]), scenario };
   }
+  // Containers are checked as one total whether or not this candidate uses any. A Myself commitment's
+  // null is an unknown usage, never zero; only an explicit "0" says it uses none. A job estimate's
+  // container lines are counted like its cost: no line is no use, a line without a high is unknown.
+  const unknownBoxes = myself.commitments.find((entry) => entry.containerUnits === null);
+  if (unknownBoxes) {
+    return { gate: gate("schedule_capacity", "hold", "policy", `용량 확인 필요: Myself 약정 ${unknownBoxes.id} 컨테이너 사용량 미확인(0으로 대체하지 않음)`,
+      [`Myself 약정 ${unknownBoxes.id}의 컨테이너 수량(사용하지 않으면 0)`]), scenario };
+  }
   const container = postAward(lines, "container");
-  if (lines.some((line) => line.phase === "post_award" && line.kind === "container")) {
-    if (container === null) return { gate: gate("schedule_capacity", "hold", "policy", "용량 확인 필요: 이 후보의 컨테이너 사용량 미확인", ["선정 후 컨테이너 견적(high)"]), scenario };
-    if (economics.containerLimit === null) return { gate: gate("schedule_capacity", "hold", "policy", "용량 확인 필요: 컨테이너 한도 설정 없음", ["설정 화면의 컨테이너 한도"]), scenario };
-    const used = sumDecimal([...myself.commitments.map((entry) => entry.containerUnits ?? "0"), ...agentContainers, container]);
+  if (container === null) return { gate: gate("schedule_capacity", "hold", "policy", "용량 확인 필요: 이 후보의 컨테이너 사용량 미확인", ["선정 후 컨테이너 견적(high)"]), scenario };
+  const myselfBoxes = myself.commitments.flatMap((entry) => entry.containerUnits === null ? [] : [entry.containerUnits]);
+  const used = sumDecimal([...myselfBoxes, ...agentContainers, container]);
+  // Zero use fits any limit, so an unset limit only matters once something uses a container.
+  if (economics.containerLimit === null && signOf(used) > 0) {
+    return { gate: gate("schedule_capacity", "hold", "policy", "용량 확인 필요: 컨테이너 한도 설정 없음", ["설정 화면의 컨테이너 한도"]), scenario };
+  }
+  if (economics.containerLimit !== null) {
     scenario += ` · 컨테이너 ${used}/${economics.containerLimit}`;
     if (compareDecimal(used, economics.containerLimit) > 0) {
       return { gate: gate("schedule_capacity", "hold", "policy", `capacity_hold: ${scenario} 초과(입찰 자동 철회 없음)`, ["컨테이너 한도 확보 또는 약정 종료 확인"]), scenario };
     }
   }
-  return { gate: gate("schedule_capacity", "pass", "policy", `용량 확인: ${scenario}${noDeadline}`), scenario };
+  if (schedule?.choice !== "pass") {
+    // Never inferred from hours alone: an unread delivery deadline or window holds, with the scenario kept for the operator.
+    const reason = schedule && isStatus(schedule.choice) ? schedule.reason : `본문 납품 기한(SLA) 또는 제안 납품기간·선정 가능 기간 판정 없음${noDeadline}`;
+    return { gate: gate("schedule_capacity", "hold", schedule ? `judgment:${schedule.source}` : "policy", `일정 확인 필요: ${reason}`, SCHEDULE_NEXT), scenario };
+  }
+  return { gate: gate("schedule_capacity", "pass", "policy", `용량 확인: ${scenario}, 일정: ${schedule.reason}${noDeadline}`), scenario };
 }
 
 interface Economics { gate: GateResult; A: string | null; cost: Range | null; net: Range | null }
@@ -240,7 +272,7 @@ function buyerHistoryOf(own: EngineJobInputs | undefined): Candidate["buyerHisto
 }
 
 function evaluateJob(job: BoardJob, list: SemanticJudgment[], at: number, inputs: OperatorInputs, economics: EconomicsSnapshot | null,
-  workload: Workload | null, policy: RecommendationPolicy): Candidate {
+  workload: Workload | null, policy: RecommendationPolicy, judgments: Record<string, SemanticJudgment[]>): Candidate {
   const missing = FIELDS.filter((field) => field === "requiresVerifiable" ? flag(job, field) === null : text(job, field) === null)
     .map((field) => ({ field, reason: "보드 응답에 없음" }));
   const status = text(job, "status");
@@ -269,7 +301,7 @@ function evaluateJob(job: BoardJob, list: SemanticJudgment[], at: number, inputs
     gates.push(gate("eligibility", "hold", "structured", `자격 미확인: ${required} 요구, 수행 주체 증거 없음`, ["수행 주체의 검증 배지·verifiable 능력 증거"]));
   } else gates.push(semantic("eligibility", list, "본문 자격 조건"));
 
-  const capacity = scheduleCapacity(job, at, inputs, own, economics, workload);
+  const capacity = scheduleCapacity(job, at, inputs, own, economics, workload, list, judgments);
   gates.push(capacity.gate);
 
   const terms = semantic("delivery_terms", list, "납품·검수·지급 조건");
@@ -369,7 +401,7 @@ export function evaluate(input: EngineInput): Evaluation {
   const economics = input.economics ?? null;
   const at = Date.parse(evaluatedAt);
   const workload = input.workload ?? null;
-  const rows = runJobs(run).map((job) => evaluateJob(job, judgments[job.jobId] ?? [], at, inputs, economics, workload, policy));
+  const rows = runJobs(run).map((job) => evaluateJob(job, judgments[job.jobId] ?? [], at, inputs, economics, workload, policy, judgments));
   const inputHash = sha256(canonical({ run: { runId: run.runId, contentHash: run.contentHash, finishedAt: run.finishedAt }, evaluatedAt, criteria, inputs, judgments, economics, workload, policy }));
   const of = (key: Visibility) => rank(rows.filter((row) => row.visibility === key));
   const counts = { pass: 0, hold: 0, exclude: 0 };

@@ -4,7 +4,7 @@ import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { SettingsAction, SettingsCard, SettingsInput, SettingsSelect, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { judgmentGates, saveInputs, type CostKind, type CostPhase, type JobInputs, type MyselfInputs } from "../shared/economics";
 import {
-  emptyCost, GATE_TITLES, JUDGMENT_CHOICES, jobDraft, jobPayload, myselfDraft, myselfPayload, saveMessage, type CostDraft, type JobDraft, type MyselfDraft,
+  CONTAINER_UNITS_HINT, emptyCost, GATE_TITLES, JUDGMENT_CHOICES, jobDraft, jobPayload, myselfDraft, myselfPayload, saveMessage, type CostDraft, type JobDraft, type MyselfDraft,
 } from "./inputs-form";
 
 type Colors = PluginSurfaceProps["theme"]["colors"];
@@ -116,7 +116,7 @@ export function MyselfEditor({ handle, revision, stored, colors, onSaved }: {
     {draft.commitments.map((item, index) => <SettingsCard key={item.id}>
       <SettingsInput label="약정 이름" initialValue={item.label} onChangeText={(label) => setCommitment(index, { label })} />
       <SettingsInput label="선정 기간 내 남은 시간" initialValue={item.hours} onChangeText={(hours) => setCommitment(index, { hours })} />
-      <SettingsInput label="컨테이너 수량" hint="비워 두면 컨테이너 사용 없음으로 봅니다" initialValue={item.containerUnits} onChangeText={(containerUnits) => setCommitment(index, { containerUnits })} />
+      <SettingsInput label="컨테이너 수량" hint={CONTAINER_UNITS_HINT} initialValue={item.containerUnits} onChangeText={(containerUnits) => setCommitment(index, { containerUnits })} />
       <SettingsAction label={`약정 id ${item.id}`} actionLabel="약정 삭제" onPress={() => setDraft({ ...draft, commitments: draft.commitments.filter((_, position) => position !== index) })} />
     </SettingsCard>)}
     <SettingsCard>
