@@ -105,6 +105,12 @@ export function scopeHash(scope: ResearchScope): string {
   return sha256(canonical({ policyVersion: RESEARCH_POLICY.version, scope }));
 }
 
+/** The dedupe key parts of a job, criteria snapshot and scope, with the claim key they name. */
+export function dedupeOf(job: BoardJob, criteriaHash: string, scope: ResearchScope): ClaimKeyParts & { claimKey: string } {
+  const parts: ClaimKeyParts = { jobId: job.jobId, snapshotHash: sha256(canonical(job)), criteriaHash, scopeHash: scopeHash(scope) };
+  return { ...parts, claimKey: claimKeyOf(parts) };
+}
+
 /** The canonical dedupe key string and its SHA-256, which names the claim file. */
 export function claimKeyOf(parts: ClaimKeyParts): string {
   return sha256(`${parts.jobId}+${parts.snapshotHash}+${parts.criteriaHash}+${parts.scopeHash}`);
@@ -136,8 +142,7 @@ export interface BundleSource {
 export function buildBundle(source: BundleSource): StoredBundle {
   const { run, job, page, candidate, jobInputs, settings, workload, myself } = source;
   const raw = canonical(job);
-  const parts: ClaimKeyParts = { jobId: job.jobId, snapshotHash: sha256(raw), criteriaHash: source.criteria.criteriaHash, scopeHash: scopeHash(source.scope) };
-  const claimKey = claimKeyOf(parts);
+  const { claimKey, ...parts } = dedupeOf(job, source.criteria.criteriaHash, source.scope);
   const amount = jobInputs.amount ?? "";
   const hourlyRate = settings.hourlyRate ?? "";
   const capacityComplete = workload?.complete === true && myself?.complete === true && myself.confirmedAt !== null;

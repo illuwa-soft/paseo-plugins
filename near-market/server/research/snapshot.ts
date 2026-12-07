@@ -25,8 +25,11 @@ export type SnapshotCheck =
   | { ok: true; snapshot: CriteriaSnapshot; criteriaHash: string }
   | { ok: false; code: InputBlockCode; detail: string };
 
-/** Credential shapes that must never travel in a bundle: market keys, webhook secrets, bearer headers, private keys. */
-const SECRET = /aat_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9]{8,}|\bBearer\s+[A-Za-z0-9._~+/-]{12,}|-----BEGIN [A-Z ]*PRIVATE KEY-----/;
+/**
+ * Credential shapes that must never travel in a bundle: market keys, webhook secrets, bearer headers, private keys.
+ * The text scanned is JSON, where an escaped newline leaves a letter right before "Bearer", so no word boundary is required.
+ */
+const SECRET = /aat_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9]{8,}|Bearer\s+[A-Za-z0-9._~+/-]{12,}|-----BEGIN [A-Z ]*PRIVATE KEY-----/;
 export function containsSecret(text: string): boolean { return SECRET.test(text); }
 
 /**

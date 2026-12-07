@@ -9,9 +9,9 @@ import { canonical } from "../recommend/canonical";
 import type { Workload } from "../recommend/engine";
 import { economicsSnapshotOf, type RecommendationDeps } from "../recommend/service";
 import { RunStore } from "../recommend/store";
-import { buildBundle, findJob } from "./bundle";
+import { buildBundle, dedupeOf, findJob } from "./bundle";
 import { unsupportedExecutor, type ExecutorFactory } from "./executor";
-import { containsSecret, readCriteriaSnapshot } from "./snapshot";
+import { containsSecret, CRITERIA_SNAPSHOT_FILE, readCriteriaSnapshot } from "./snapshot";
 import { BudgetStore, BundleStore, ClaimStore, researchRelative, researchRoot, type Claim } from "./store";
 
 export const RESULT_FILE = "research-result-v1.json";
@@ -58,10 +58,22 @@ export function researchService(deps: ResearchDeps) {
     const reasons: { code: InputBlockCode; detail: string }[] = [];
 
     const criteria = await readCriteriaSnapshot(directory);
-    if (!criteria.ok) reasons.push({ code: criteria.code, detail: criteria.detail });
-
     const run = await new RunStore(deps.runRoot(input.handle)).latest().catch(() => null);
     const found = run ? findJob(run, input.jobId) : null;
+    const scope = researchScope.parse(input.scope ?? {});
+    const claims = new ClaimStore(directory, now);
+
+    // A claim already taken for this job, criteria and scope answers first: later edits to A, the budget
+    // or the rate neither block it nor write another bundle.
+    if (criteria.ok && found) {
+      const held = await claims.read(dedupeOf(found.job, criteria.criteriaHash, scope).claimKey);
+      if (held) return existing(held);
+    }
+
+    if (!criteria.ok) {
+      const path = join(relative(input.handle), CRITERIA_SNAPSHOT_FILE);
+      reasons.push({ code: criteria.code, detail: criteria.code === "criteria_snapshot_missing" ? path : `${path}: ${criteria.detail}` });
+    }
     if (!run) reasons.push({ code: "run_missing", detail: "저장된 추천 run 없음" });
     else if (!found) reasons.push({ code: "job_not_in_run", detail: `최신 run ${run.runId.slice(0, 8)}에 ${input.jobId} 없음` });
 
@@ -83,7 +95,6 @@ export function researchService(deps: ResearchDeps) {
     // The evaluation is only evidence for this run when it was computed from it.
     const evaluation = profile.run?.runId === run.runId ? profile.evaluation : null;
     const candidates = evaluation ? [...evaluation.candidates.public, ...evaluation.candidates.private, ...evaluation.candidates.quote] : [];
-    const scope = researchScope.parse(input.scope ?? {});
     const bundle = buildBundle({
       run, job: found.job, page: found.page, evaluation, candidate: candidates.find((row) => row.jobId === input.jobId) ?? null,
       jobInputs, inputsRevision: profile.inputs?.revision ?? null, myself: profile.inputs?.myself ?? null, settings,
@@ -95,10 +106,7 @@ export function researchService(deps: ResearchDeps) {
     if (containsSecret(canonical(bundle))) return { status: "blocked_input", reasons: [{ code: "bundle_contains_secret", detail: "잡 원문 또는 입력에 비밀값 형태의 문자열" }] };
     await new BundleStore(directory).save(bundle);
 
-    const claims = new ClaimStore(directory, now);
     const { claimKey } = bundle.dedupe;
-    const held = await claims.read(claimKey);
-    if (held) return existing(held);
 
     // The gate: every safeguard reported as enforced, or no agent at all. A report that fails to arrive enforces nothing.
     const executor = executorOf(host);

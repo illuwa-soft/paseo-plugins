@@ -2,6 +2,7 @@ import { link, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { nonNegativeDecimal } from "../../shared/economics";
 import { claimStates, type ResearchBudget, type ResearchCost } from "../../shared/research";
 import { workerRoot } from "../poller";
 import { canonical, sha256 } from "../recommend/canonical";
@@ -109,16 +110,20 @@ export class ClaimStore {
   }
 }
 
-const budgetSchema = z.object({ remainingPreAwardBudget: z.string().nullable(), updatedAt: z.string().nullable() });
+const budgetSchema = z.object({ remainingPreAwardBudget: nonNegativeDecimal.nullable(), updatedAt: z.string().nullable() });
 
 /** The remaining pre-award research budget, an operator input the daemon stores; replaced atomically. */
 export class BudgetStore {
   constructor(readonly root: string, private readonly now: () => Date = () => new Date()) {}
   private get path() { return join(this.root, "budget.json"); }
 
+  /** A missing or damaged file reads as no budget, which keeps paid research blocked instead of failing the RPC. */
   async read(): Promise<ResearchBudget> {
-    try { return budgetSchema.parse(JSON.parse(await readFile(this.path, "utf8"))); }
+    let text: string;
+    try { text = await readFile(this.path, "utf8"); }
     catch (error) { if (isCode(error, "ENOENT")) return { remainingPreAwardBudget: null, updatedAt: null }; throw error; }
+    try { return budgetSchema.parse(JSON.parse(text)); }
+    catch { return { remainingPreAwardBudget: null, updatedAt: null }; }
   }
 
   async save(remainingPreAwardBudget: string | null): Promise<ResearchBudget> {

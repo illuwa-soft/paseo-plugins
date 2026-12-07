@@ -35,7 +35,7 @@ export function missingSafeguards(report: Partial<Record<Safeguard, unknown>> | 
   return SAFEGUARDS.filter((id) => report?.[id] !== true);
 }
 
-/** The research cost cap and the values it came from; every input is an exact USDC decimal string. */
+/** The research cost cap as one exact USDC decimal string; every input is an exact USDC decimal string too. */
 export function researchCostCap(input: { amount: string; remainingPreAwardBudget: string }): string {
   const candidates = [RESEARCH_POLICY.capUSDC, multiplyDecimal(input.amount, RESEARCH_POLICY.capRate), input.remainingPreAwardBudget];
   return candidates.reduce((low, value) => compareDecimal(value, low) < 0 ? value : low);
