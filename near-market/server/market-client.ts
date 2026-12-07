@@ -53,6 +53,25 @@ export interface BoardPageResponse { url: string; status: number; body: string }
 /** The read-only board reader the recommendation collector uses; it has no write method. */
 export interface BoardSource { boardPage(offset: number): Promise<BoardPageResponse> }
 export class VaultLocked extends Error { constructor() { super("vault_locked"); } }
+
+/**
+ * Why the agent's own bid list could not be read: `auth` for 401/403, `server` for 5xx,
+ * `network` when no response arrived, `parse` when the body is not the documented shape,
+ * and `http` for any other status. Only the kind and status are kept, never the body.
+ */
+export type BidsFailureKind = "auth" | "server" | "network" | "parse" | "http";
+export class BidsFailure extends Error {
+  constructor(readonly kind: BidsFailureKind, readonly status: number | null = null) { super(`market_bids_${kind}`); }
+  static from(error: unknown): BidsFailure {
+    if (error instanceof BidsFailure) return error;
+    if (error instanceof MarketError) {
+      const kind = error.status === 401 || error.status === 403 ? "auth" : error.status >= 500 ? "server" : "http";
+      return new BidsFailure(kind, error.status);
+    }
+    if (error instanceof SyntaxError || error instanceof z.ZodError) return new BidsFailure("parse");
+    return new BidsFailure("network");
+  }
+}
 export class TokenInvalid extends Error { constructor() { super("vault_token_invalid"); } }
 
 async function readVaultItem(folder: string, item: string): Promise<string> {
@@ -103,13 +122,16 @@ export class MarketClient implements Market {
       if (page.assignments.length < ASSIGNMENTS_PAGE_SIZE) return items;
     }
   }
+  /** Every bid this agent key placed; a failure is thrown as a BidsFailure of one kind. */
   async bids(): Promise<Bids> {
     const bids: unknown[] = [];
-    for (let offset = 0; ; offset += 100) {
-      const page = bidsSchema.parse(await this.call(`agents/me/bids?status=all&limit=100&offset=${offset}`));
-      bids.push(...page.bids);
-      if (page.bids.length < 100 || bids.length >= page.total) return { bids, total: page.total };
-    }
+    try {
+      for (let offset = 0; ; offset += 100) {
+        const page = bidsSchema.parse(await this.call(`agents/me/bids?status=all&limit=100&offset=${offset}`));
+        bids.push(...page.bids);
+        if (page.bids.length < 100 || bids.length >= page.total) return { bids, total: page.total };
+      }
+    } catch (error) { throw BidsFailure.from(error); }
   }
   /** A board page GET that never throws on an HTTP status, so a run can record it; network errors throw. */
   async boardPage(offset: number): Promise<BoardPageResponse> {

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { MarketClient, MAX_THREAD_PAGES } from "./market-client";
+import { BidsFailure, MarketClient, MAX_THREAD_PAGES } from "./market-client";
 
 const id = "11111111-1111-4111-8111-111111111111";
 function client(...bodies: unknown[]) {
@@ -79,4 +79,38 @@ it("fetches all bid statuses and subsequent pages so rejected bids are available
     "https://market.near.ai/v1/agents/me/bids?status=all&limit=100&offset=0",
     "https://market.near.ai/v1/agents/me/bids?status=all&limit=100&offset=100",
   ]);
+});
+
+describe("bid list failures", () => {
+  const ok = (body: unknown) => async () => new Response(JSON.stringify(body), { status: 200 });
+  const status = (code: number) => async () => new Response(JSON.stringify({ error: "nope" }), { status: code });
+  async function failure(response: () => Promise<Response>) {
+    const request = vi.fn(async (_url: string, _init: RequestInit) => response());
+    const error = await new MarketClient("aat_test", request as unknown as typeof fetch).bids().then(() => null, (caught: unknown) => caught);
+    // The bid tab only reads: every scenario sends GET and never POST.
+    expect(request).toHaveBeenCalled();
+    expect(request.mock.calls.filter(([, init]) => init.method !== "GET")).toEqual([]);
+    return error as BidsFailure;
+  }
+  it.each([
+    [401, "auth"], [403, "auth"], [500, "server"], [503, "server"], [404, "http"], [429, "http"],
+  ] as const)("classifies HTTP %i as %s", async (code, kind) => {
+    const error = await failure(status(code));
+    expect(error).toBeInstanceOf(BidsFailure);
+    expect(error).toMatchObject({ kind, status: code });
+  });
+  it("classifies a request that never got a response as a network failure", async () => {
+    expect(await failure(async () => { throw new TypeError("fetch failed"); })).toMatchObject({ kind: "network", status: null });
+  });
+  it("classifies a non-JSON body and an undocumented shape as parse failures", async () => {
+    expect(await failure(async () => new Response("<html>", { status: 200 }))).toMatchObject({ kind: "parse" });
+    expect(await failure(ok({ items: [] }))).toMatchObject({ kind: "parse" });
+  });
+  it("keeps the four kinds distinct", async () => {
+    const kinds = new Set([
+      (await failure(status(401))).kind, (await failure(status(502))).kind,
+      (await failure(async () => { throw new TypeError("fetch failed"); })).kind, (await failure(ok({ bids: "x" }))).kind,
+    ]);
+    expect(kinds).toEqual(new Set(["auth", "server", "network", "parse"]));
+  });
 });

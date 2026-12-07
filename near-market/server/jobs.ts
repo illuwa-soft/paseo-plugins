@@ -7,6 +7,7 @@ import type { Row, State } from "./state";
 const bidSchema = z.object({
   bidId: z.string().optional().catch(undefined),
   jobId: z.string().optional().catch(undefined),
+  bidderAgentId: z.string().optional().catch(undefined),
   status: z.string().optional().catch(undefined),
   createdAt: z.string().optional().catch(undefined),
   updatedAt: z.string().optional().catch(undefined),
@@ -81,8 +82,9 @@ function assignedJob(item: Assignment, bid: Bid | undefined, state: State): JobS
 function bidKey(bid: Bid): string | undefined { return bid.jobId; }
 const open = (bid: Bid) => bid.status === "pending";
 
-export function projectJobs(items: Assignment[], bids: Bids, state: State) {
-  const parsed = bids.bids.flatMap((raw) => {
+/** Projects assignments and bids; a null bid list means no bid read has succeeded yet. */
+export function projectJobs(items: Assignment[], bids: Bids | null, state: State) {
+  const parsed = (bids?.bids ?? []).flatMap((raw) => {
     const bid = bidSchema.safeParse(raw).data;
     return bid ? [bid] : [];
   });
@@ -121,9 +123,11 @@ export function projectJobs(items: Assignment[], bids: Bids, state: State) {
       state: bid.status ?? "bid", group: bid.status === "pending" ? "progress" : "finished",
       round: null, changes: 0, testRun: false, autoAcceptAt: null, agentId: null,
       workspaceId: null, canRework: false, history,
+      // The list comes from the agent key's own endpoint, but which agent that is stays unchecked here.
+      principal: bid.bidderAgentId ? "agent-unverified" : "unknown",
     }];
   }).sort((a, b) => (b.bid?.at ?? 0) - (a.bid?.at ?? 0));
   const counted = parsed.filter(open).length;
-  const unknown = parsed.some((bid) => !bid.status) || parsed.length < bids.bids.length || bids.total > bids.bids.length;
+  const unknown = !bids || parsed.some((bid) => !bid.status) || parsed.length < bids.bids.length || bids.total > bids.bids.length;
   return { jobs: [...jobs.values()].reverse(), bids: bidRows, openBids: unknown ? null : counted };
 }

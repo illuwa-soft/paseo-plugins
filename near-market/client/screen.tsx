@@ -1,10 +1,11 @@
 import { useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
-import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
+import { openExternalUrl, useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/react-native";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { openMarketWorkspace, queryProfiles, readDashboard, startRework, type JobStatus, type ProfileStatus } from "../shared/contracts";
+import { MYSELF_BIDS_URL, openMarketWorkspace, queryProfiles, readDashboard, startRework, type JobStatus, type ProfileStatus } from "../shared/contracts";
+import { BID_TEXT, bidFilterMatches, countsLine, emptyText, myselfArea, readAlerts, rowPrincipal, scopeBadge, type BidFilter } from "./bid-scope";
 import { phaseLabel } from "./status";
 import { Recommendations } from "./recommendations";
 
@@ -14,7 +15,6 @@ const filters = [
 ] as const;
 type Filter = typeof filters[number][0];
 
-type BidFilter = "progress" | "lost" | "all";
 type ListSelection = { filter: Filter; page: number; bidFilter: BidFilter; bidPage: number };
 const defaults: ListSelection = { filter: "all", page: 1, bidFilter: "progress", bidPage: 1 };
 const selections = new Map<string, { handle: string | undefined; lists: Record<string, ListSelection> }>();
@@ -80,9 +80,9 @@ function RowAction({ title, icon, colors, onPress, disabled = false }: {
   </Pressable>;
 }
 
-function JobRow({ job, colors, compact, session, market, rework, restarting }: {
+function JobRow({ job, colors, compact, session, market, rework, restarting, principal }: {
   job: JobStatus; colors: Colors; compact: boolean; session: (() => void) | undefined; market: (() => void) | undefined;
-  rework: () => void; restarting: boolean;
+  rework: () => void; restarting: boolean; principal?: string | undefined;
 }) {
   const [expanded, setExpanded] = useState(false);
   const heading = { color: colors.foreground, fontWeight: "700" as const };
@@ -94,7 +94,7 @@ function JobRow({ job, colors, compact, session, market, rework, restarting }: {
           <Text style={{ color: job.group === "action" ? colors.statusWarning : colors.foregroundMuted, backgroundColor: colors.surface0, borderRadius: 4, paddingHorizontal: 4, fontSize: 11 }}>{!job.assignmentId && job.state === "accepted" ? "낙찰" : label(job.state)}</Text>
         </View>
         <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 20, color: colors.foregroundMuted }}>
-          {job.assignmentId ? `${job.round ?? "—"}회차 · 수정 요청 ${job.changes}/3 · 자동 수락 ${date(job.autoAcceptAt)}` : `${money(job.bid?.amount ?? null)} · ${date(job.bid?.at)}`}
+          {job.assignmentId ? `${job.round ?? "—"}회차 · 수정 요청 ${job.changes}/3 · 자동 수락 ${date(job.autoAcceptAt)}` : [principal, money(job.bid?.amount ?? null), date(job.bid?.at)].filter(Boolean).join(" · ")}
         </Text>
       </Pressable>
       <View style={{ flexDirection: "row" }}>
@@ -112,6 +112,25 @@ function JobRow({ job, colors, compact, session, market, rework, restarting }: {
           <Metadata colors={colors}>{date(at)}</Metadata>
         </View>)}
     </View>}
+  </View>;
+}
+
+/** The bid tab's scope header: whose bids, what is left out, and how fresh the list is. */
+function bidScopeHeader(profile: ProfileStatus, colors: Colors, openMyself: () => void) {
+  const badge = scopeBadge(profile.bidScope);
+  return <View style={{ gap: 6 }}>
+    <Text accessibilityRole="header" style={{ color: colors[badge.tone], fontSize: 18, fontWeight: "700" }}>{badge.text}</Text>
+    <Metadata colors={colors}>{BID_TEXT.notice}</Metadata>
+    {readAlerts(profile.bidScope).map((line) =>
+      <Text key={line.text} accessibilityRole="alert" style={{ color: colors[line.tone], fontSize: 13, lineHeight: 20 }}>{line.text}</Text>)}
+    <Metadata colors={colors}>{countsLine(profile)}</Metadata>
+    <View style={{ gap: 4, padding: 8, borderWidth: 1, borderRadius: 8, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+      <Text style={{ color: colors.foreground, fontWeight: "600" }}>{myselfArea.title} · {myselfArea.count}</Text>
+      <Metadata colors={colors}>{myselfArea.text}</Metadata>
+      <View style={{ flexDirection: "row" }}>
+        <Action title={BID_TEXT.myselfLink} colors={colors} onPress={openMyself} />
+      </View>
+    </View>
   </View>;
 }
 
@@ -143,7 +162,9 @@ export function MarketScreen({ theme, layout, navigation, host }: PluginSurfaceP
     setLists(next);
   }
   const jobs = pageRows(selected?.jobs.filter((job) => filter === "all" || job.group === filter) ?? [], selection.page);
-  const bids = pageRows(selected?.bids.filter((bid) => bidFilter === "all" || (bidFilter === "lost" ? bid.result === "lost" : bid.state === "pending")) ?? [], selection.bidPage);
+  const filteredBids = selected?.bids.filter((bid) => bidFilterMatches(bidFilter, bid)) ?? [];
+  const bids = pageRows(filteredBids, selection.bidPage);
+  const bidEmpty = selected ? emptyText(selected.bidScope, selected.bids.length, filteredBids.length) : null;
   const inProgress = querying !== undefined || profiles.some((profile) => profile.querying);
 
   async function refresh(target?: string) {
@@ -164,6 +185,10 @@ export function MarketScreen({ theme, layout, navigation, host }: PluginSurfaceP
       await refetch();
     } catch { setMessage("재작업 요청을 처리하지 못했습니다."); }
     finally { setRestarting(undefined); }
+  }
+  function openMyself() {
+    setMessage(null);
+    openExternalUrl(MYSELF_BIDS_URL).catch(() => setMessage("웹 브라우저를 열지 못했습니다."));
   }
   async function openMarket(profile: ProfileStatus, job: JobStatus) {
     const browser = navigation?.openBrowser;
@@ -192,24 +217,28 @@ export function MarketScreen({ theme, layout, navigation, host }: PluginSurfaceP
       {([{ title: "입찰", kind: "bids", data: bids, tabs: bidFilters, current: bidFilter },
         { title: "수주", kind: "jobs", data: jobs, tabs: filters, current: filter }] as const).map((list) =>
         <View key={list.kind} style={{ flexGrow: 1, flexBasis: layout.compact ? "auto" : 420, width: layout.compact ? "100%" : undefined, minWidth: 0, gap: 8 }}>
-          <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 18, fontWeight: "700" }}>{list.title} · @{selected.handle}</Text>
+          {list.kind === "bids" ? bidScopeHeader(selected, colors, openMyself)
+            : <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 18, fontWeight: "700" }}>{list.title} · @{selected.handle}</Text>}
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
             {list.tabs.map(([id, title]) => <Action key={id} title={title} colors={colors} primary={list.current === id}
               onPress={() => list.kind === "bids" ? updateSelection({ bidFilter: id as BidFilter, bidPage: 1 }) : updateSelection({ filter: id as Filter, page: 1 })} />)}
           </View>
-          {list.data.rows.length === 0 && <Metadata colors={colors}>표시할 {list.title === "입찰" ? "입찰이" : "수주가"} 없습니다.</Metadata>}
+          {list.kind === "bids" ? bidEmpty && <Metadata colors={colors}>{bidEmpty}</Metadata>
+            : list.data.rows.length === 0 && <Metadata colors={colors}>표시할 수주가 없습니다.</Metadata>}
           {list.data.rows.map((job) => {
             const agentId = job.agentId;
             const session = agentId && navigation ? () => navigation.openAgent({ agentId, serverId: host.id }) : undefined;
             return <JobRow key={job.id} job={job} colors={colors} compact={layout.compact} session={session}
               market={job.jobId && navigation?.openBrowser ? () => { void openMarket(selected, job); } : undefined}
-              rework={() => { void retry(selected, job); }} restarting={restarting === job.id} />;
+              rework={() => { void retry(selected, job); }} restarting={restarting === job.id}
+              principal={list.kind === "bids" ? rowPrincipal(job.principal, selected.bidScope) : undefined} />;
           })}
           {list.data.rows.length > 0 && <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
             <Action title="이전" colors={colors} disabled={list.data.page === 1} onPress={() => updateSelection(list.kind === "bids" ? { bidPage: list.data.page - 1 } : { page: list.data.page - 1 })} />
             <Metadata colors={colors}>{list.data.page} / {list.data.pages}</Metadata>
             <Action title="다음" colors={colors} disabled={list.data.page === list.data.pages} onPress={() => updateSelection(list.kind === "bids" ? { bidPage: list.data.page + 1 } : { page: list.data.page + 1 })} />
           </View>}
+          {list.kind === "bids" && <Metadata colors={colors}>{BID_TEXT.guidance}</Metadata>}
         </View>)}
     </View>}
     {selected && <Recommendations key={`recommendations:${selected.handle}`} handle={selected.handle} hostId={host.id} colors={colors} />}

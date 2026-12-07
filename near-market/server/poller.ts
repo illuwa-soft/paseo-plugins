@@ -1,13 +1,15 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, open as openFile, readFile, rename, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { preferences, type Config, type ProfileStatus, type Status } from "../shared/contracts";
+import { z } from "zod";
+import { preferences, type BidScope, type Config, type ProfileStatus, type Status } from "../shared/contracts";
 import { assignmentAgents, ModelUnavailable, resolveModel, type Host } from "./agent";
 import { processAssignment, readDeliverable, type Agents } from "./assignment";
 import { createAnnouncer, createReworkAnnouncer } from "./attention";
 import { deliverEvent, HostUnavailable, oldestPending, settlePending, type Delivery, type DeliveryResult, type Worker } from "./delivery";
-import { MarketClient, readToken, VaultLocked, MarketError, type Assignment, type Bids, type Market } from "./market-client";
+import { BidsFailure, MarketClient, readToken, VaultLocked, MarketError, type Assignment, type Bids, type Market } from "./market-client";
 import { observeJob, projectJobs } from "./jobs";
 import { StateStore, type State } from "./state";
 
@@ -23,6 +25,39 @@ const defaultDeps: PollerDeps = {
   market: async (config) => new MarketClient(await readToken(config)),
   agents: assignmentAgents,
 };
+
+// The last bid list read successfully, kept beside state.json so a restart still shows it as stale.
+const BIDS_FILE = "bids.json";
+const savedBidsSchema = z.object({
+  version: z.literal(1),
+  account: z.string(),
+  at: z.number(),
+  bids: z.object({ bids: z.array(z.unknown()), total: z.number().int().nonnegative() }),
+});
+type SavedBids = { at: number; bids: Bids };
+type BidRead = { saved: SavedBids | null; result: NonNullable<BidScope["result"]>; fresh: boolean };
+
+async function loadBids(root: string, account: string): Promise<SavedBids | null> {
+  const raw = await readFile(join(root, BIDS_FILE), "utf8").catch(() => null);
+  if (raw === null) return null;
+  const saved = savedBidsSchema.safeParse((() => { try { return JSON.parse(raw); } catch { return null; } })()).data;
+  return saved && saved.account === account ? { at: saved.at, bids: saved.bids } : null;
+}
+
+async function saveBids(root: string, account: string, saved: SavedBids): Promise<void> {
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  const temporary = join(root, `.bids-${randomUUID()}.tmp`);
+  try {
+    const file = await openFile(temporary, "wx", 0o600);
+    try { await file.writeFile(JSON.stringify({ version: 1, account, ...saved })); await file.sync(); } finally { await file.close(); }
+    await rename(temporary, join(root, BIDS_FILE));
+  } finally { await rm(temporary, { force: true }); }
+}
+
+/** The bid tab's result for a failed read: 401/403 is a key or permission problem, anything else is transient. */
+export function bidReadResult(error: unknown): NonNullable<BidScope["result"]> {
+  return BidsFailure.from(error).kind === "auth" ? "auth-failed" : "unavailable";
+}
 
 export const workerRoot = () => join(process.env.PASEO_HOME ?? join(homedir(), ".paseo"), "plugin-data", "near-market");
 
@@ -41,7 +76,13 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
   let connection: ProfileStatus["connection"] = null;
   let workspaceId: string | null = null;
   let snapshot: Pick<ProfileStatus, "jobs" | "bids" | "openBids"> = { jobs: [], bids: [], openBids: null };
-  let pair: { items: Assignment[]; bids: Bids } | undefined;
+  let items: Assignment[] | undefined;
+  // The bid tab's own state: a failed bid read never fails the poll and never empties the list.
+  let lastBids: SavedBids | null = null;
+  let bidsLoaded = false;
+  let bidKey: BidScope["key"] = "unknown";
+  let bidResult: BidScope["result"] = null;
+  let bidsStale = false;
   let failures = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let turnTimer: ReturnType<typeof setTimeout> | undefined;
@@ -61,11 +102,39 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
   function remember(state: State): void {
     status.assignments = Object.entries(state.rows).map(([id, row]) => ({ id, phase: row.phase, agentId: row.agentId, attempts: row.attempts, nextAttemptAt: row.nextAttemptAt }));
   }
+  // The one place a market client is made, so the bid tab knows whether the key could be read.
+  async function connect(config: Config): Promise<Market> {
+    try {
+      const market = await deps.market(config);
+      bidKey = "ready";
+      return market;
+    } catch (error) {
+      bidKey = error instanceof VaultLocked ? "locked" : "missing";
+      bidResult = null;
+      if (lastBids) bidsStale = true;
+      throw error;
+    }
+  }
+  // Reads the bid list without touching what is on show; publish() applies the outcome with the rows.
+  async function readBids(config: Config, market: Market): Promise<BidRead> {
+    if (!market.bids) return { saved: { at: Date.now(), bids: { bids: [], total: 0 } }, result: "ok", fresh: true };
+    try {
+      const saved = { at: Date.now(), bids: await market.bids() };
+      bidsLoaded = true;
+      await saveBids(store.root, account(config), saved).catch(() => {});
+      return { saved, result: "ok", fresh: true };
+    } catch (error) {
+      // The first failure after a start falls back to the list the previous run saved.
+      if (!bidsLoaded && !lastBids) lastBids = await loadBids(store.root, account(config));
+      bidsLoaded = true;
+      return { saved: lastBids, result: bidReadResult(error), fresh: false };
+    }
+  }
   async function open(config: Config, existingMarket?: Market): Promise<Worker> {
     if (!host) throw new HostUnavailable();
     const currentHost = host;
     const resolvedConfig = { ...config, model: await resolveModel(currentHost.providers, config.provider, config.model, store.root) };
-    const market = existingMarket ?? await deps.market(config);
+    const market = existingMarket ?? await connect(config);
     return { market, agents: deps.agents(currentHost, store.root), config: resolvedConfig, deliverable: (id, round) => readDeliverable(store.root, id, round) };
   }
   // Reads without the lock: StateStore.write renames atomically, and this only decides a notification.
@@ -78,20 +147,26 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
     pendingNoticed = stale;
   }
 
-  async function publish(config: Config, data: NonNullable<typeof pair>): Promise<void> {
+  async function publish(config: Config, current: Assignment[], read?: BidRead): Promise<void> {
     const state = await store.read(config.handle);
-    const next = projectJobs(data.items, data.bids, state);
-    const current = host;
-    if (current?.agents) {
+    const shown = read ? read.saved : lastBids;
+    const next = projectJobs(current, shown?.bids ?? null, state);
+    const currentHost = host;
+    if (currentHost?.agents) {
       await Promise.all(next.jobs.map(async (job) => {
         if (!job.agentId) return;
-        const agent = await current.agents.ref(job.agentId).refresh().catch(() => null);
+        const agent = await currentHost.agents.ref(job.agentId).refresh().catch(() => null);
         job.workspaceId = agent?.agent.workspaceId ?? null;
       }));
       workspaceId = next.jobs.find((job) => job.workspaceId)?.workspaceId ?? workspaceId;
     }
-    pair = data;
+    items = current;
     snapshot = next;
+    if (read) {
+      lastBids = read.saved;
+      bidResult = read.result;
+      bidsStale = !read.fresh && read.saved !== null;
+    }
     connection = "connected";
   }
 
@@ -111,9 +186,9 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
       if (config.webhookEnabled) await noticePending(config);
       // open() is the one place that checks the host and resolves the model and token from this config.
       const worker = config.enabled && !manual ? await open(config) : null;
-      const market = worker?.market ?? await deps.market(config);
-      const bidFetch = market.bids ? market.bids().catch(() => null) : Promise.resolve({ bids: [], total: 0 });
-      const [items, bids] = await Promise.all([market.assignments(), bidFetch]);
+      const market = worker?.market ?? await connect(config);
+      // Read in parallel; a bid failure is recorded for the bid tab and the poll goes on.
+      const [items, bidRead] = await Promise.all([market.assignments(), readBids(config, market)]);
       const processor = worker ?? (config.enabled ? await open(config, market).catch(() => null) : null);
       // One lock per assignment, so a webhook delivery waits for at most one assignment, not a whole poll.
       for (const item of items) {
@@ -137,13 +212,14 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
         settled.terminal.forEach(({ assignmentId, phase }) => announce(assignmentId, phase));
       }));
       if (stopped) return;
-      if (bids === null) throw new Error("market_bids_unavailable");
-      if (!stopped) await publish(config, { items, bids });
+      if (!stopped) await publish(config, items, bidRead);
       status.lastPollAt = Date.now();
       failures = 0;
       status.phase = config.enabled ? "polling" : "disabled";
     } catch (error) {
       if (error instanceof HostUnavailable) { status.phase = "waiting-for-host"; return; }
+      // Nothing was republished, so whatever bid list is on show is from an earlier poll.
+      if (lastBids) bidsStale = true;
       if (error instanceof VaultLocked) connection = "vault-locked";
       else if (!(error instanceof ModelUnavailable)) connection = "poll-failed";
       failures += 1;
@@ -214,8 +290,12 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
       wake();
     },
     dashboard(config: Config): ProfileStatus {
+      const bidScope: BidScope = {
+        scope: "agent", principal: "needs-check", handle: null, result: bidResult, key: bidKey,
+        lastSuccessAt: lastBids?.at ?? null, stale: bidsStale,
+      };
       return { ...status, ...snapshot, handle: config.handle, category: config.category ?? "", connection, querying: busy || requested,
-        nextPollAt: config.enabled ? status.nextPollAt : null, workspaceId };
+        nextPollAt: config.enabled ? status.nextPollAt : null, workspaceId, bidScope };
     },
     async browserWorkspace(): Promise<string | null> {
       if (workspaceId) return workspaceId;
@@ -246,7 +326,7 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
       remember(state);
       return JSON.stringify(state.rows[id]) !== previous;
     }));
-    if (started && pair && !busy) await publish(config, pair);
+    if (started && items && !busy) await publish(config, items);
     return started;
   }
 }
