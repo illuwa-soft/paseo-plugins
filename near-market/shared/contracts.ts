@@ -77,6 +77,27 @@ const jobStatus = z.object({
   workspaceId: z.string().nullable(),
   canRework: z.boolean(),
   history: z.array(historyEntry),
+  // Whose name a bid row was placed under; assignment rows leave it out.
+  principal: z.enum(["agent-verified", "agent-unverified", "unknown"]).optional(),
+});
+/** The web page listing bids placed as the person (Myself), which an agent key cannot read. */
+export const MYSELF_BIDS_URL = "https://market.near.ai/building/bids";
+/**
+ * What the bid tab covers and how fresh it is. The list only ever holds bids placed under the
+ * connected agent key; bids placed on the web as Myself are outside it.
+ */
+const bidScope = z.object({
+  scope: z.literal("agent"),
+  // Whether the key's market identity was checked; always needs-check until credential binding (#72).
+  principal: z.enum(["verified", "needs-check"]),
+  handle: z.string().nullable(),
+  // The last bid read: null before the first one finishes or while the key cannot be read.
+  result: z.enum(["ok", "auth-failed", "unavailable"]).nullable(),
+  // ready once the key was read, missing for an absent or malformed key, locked for a locked vault.
+  key: z.enum(["unknown", "ready", "missing", "locked"]),
+  lastSuccessAt: z.number().nullable(),
+  // The rows are the last successful list, kept after a later read failed.
+  stale: z.boolean(),
 });
 const profileStatus = statusSchema.omit({ assignments: true }).extend({
   handle: z.string(),
@@ -87,11 +108,13 @@ const profileStatus = statusSchema.omit({ assignments: true }).extend({
   workspaceId: z.string().nullable(),
   jobs: z.array(jobStatus),
   bids: z.array(jobStatus).default([]),
+  bidScope,
 });
 const dashboard = z.object({ profiles: z.array(profileStatus) });
 export type Dashboard = z.infer<typeof dashboard>;
 export type ProfileStatus = z.infer<typeof profileStatus>;
 export type JobStatus = z.infer<typeof jobStatus>;
+export type BidScope = z.infer<typeof bidScope>;
 export const readDashboard = defineRpc({ name: "market.dashboard", input: z.object({}), output: dashboard });
 export const queryProfiles = defineRpc({ name: "market.query", input: z.object({ handle: z.string().optional() }), output: dashboard });
 export const startRework = defineRpc({ name: "market.rework", input: z.object({ handle: z.string(), assignmentId: z.string().uuid() }), output: z.object({ started: z.boolean() }) });

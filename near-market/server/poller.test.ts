@@ -58,7 +58,7 @@ it("refuses hire.created and change requests before the host connection exists, 
 const pendingId = "11111111-1111-4111-8111-111111111111";
 const pendingItem: Assignment = { assignment: { assignmentId: pendingId, status: "in_progress" }, job: { title: "Draft", description: "brief", jobKind: "first_hire" } };
 
-it("publishes a manual query as one snapshot and keeps the previous data when bids fail", async () => {
+it("publishes a manual query as one snapshot and keeps the previous bids as stale when bids fail", async () => {
   const home = await mkdtemp(join(tmpdir(), "near-market-dashboard-"));
   const config = configSchema.parse({});
   const settings = { read: async () => ({ status: "ready" as const, revision: "1", values: config }), subscribe: () => () => {} };
@@ -77,14 +77,22 @@ it("publishes a manual query as one snapshot and keeps the previous data when bi
   const poller = startPoller(server, { market: async () => market, agents: () => agents }, { root: home, settings });
   try {
     poller.query();
-    await vi.waitFor(() => expect(poller.dashboard(config)).toMatchObject({ querying: false, jobs: [], openBids: null, connection: "poll-failed" }));
-    poller.query();
+    // A failed bid read leaves the poll and the assignment list alone, and the bid count unknown rather than 0.
     await vi.waitFor(() => expect(poller.dashboard(config)).toMatchObject({
-      querying: false, jobs: [{ title: "Draft" }], bids: [{ title: "bid-job" }], openBids: 1, connection: "connected",
+      querying: false, jobs: [{ title: "Draft" }], bids: [], openBids: null, connection: "connected",
+      bidScope: { result: "unavailable", stale: false, lastSuccessAt: null, key: "ready" },
     }));
     poller.query();
     await vi.waitFor(() => expect(poller.dashboard(config)).toMatchObject({
-      querying: false, jobs: [{ title: "Draft" }], bids: [{ title: "bid-job" }], openBids: 1, connection: "poll-failed",
+      querying: false, jobs: [{ title: "Draft" }], bids: [{ title: "bid-job" }], openBids: 1, connection: "connected",
+      bidScope: { result: "ok", stale: false },
+    }));
+    const succeededAt = poller.dashboard(config).bidScope.lastSuccessAt;
+    expect(succeededAt).toEqual(expect.any(Number));
+    poller.query();
+    await vi.waitFor(() => expect(poller.dashboard(config)).toMatchObject({
+      querying: false, jobs: [{ title: "Draft" }], bids: [{ title: "bid-job" }], openBids: 1, connection: "connected",
+      bidScope: { result: "unavailable", stale: true, lastSuccessAt: succeededAt },
     }));
     expect(agents.create).not.toHaveBeenCalled();
     expect(market.assignments).toHaveBeenCalledTimes(3);
