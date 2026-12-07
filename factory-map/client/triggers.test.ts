@@ -1,7 +1,7 @@
 import { isValidElement, type ReactElement } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
-import type { TriggerRow, TriggersResult, TriggerView } from "../shared/contracts";
+import { HUB_ORIGIN, type TriggerRow, type TriggersResult, type TriggerView } from "../shared/contracts";
 import { driftLabel, fieldText, orderRows, triggerCounts, visibleFields } from "./trigger-model";
 import { TriggersPanel } from "./triggers";
 
@@ -96,6 +96,36 @@ describe("triggers panel", () => {
     ]);
     const agent = texts.indexOf("agent ≠");
     expect(texts.slice(agent, agent + 3)).toEqual(["agent ≠", "claude · m1 · auto · -", "codex · m2 · full-access · medium"]);
+  });
+
+  it("shows both sides' enabled for all fifteen triggers of the real shape, and taskmarket-decision's enabled drift", () => {
+    const names = [
+      "cf-paseo-hub-ledger-pr-owner", "code-review", "implement", "paseo-host-issue-owner", "paseo-host-pr-owner",
+      "paseo-host-review-pr-a", "paseo-host-review-pr-b", "paseo-host-review-pr-c", "paseo-hub-issue-owner",
+      "paseo-hub-pr-owner", "paseo-hub-review-pr-a", "paseo-hub-review-pr-b", "paseo-hub-review-pr-c", "smoke-hub",
+      "taskmarket-decision",
+    ];
+    const repoOn = new Set(["code-review", "taskmarket-decision"]);
+    const rows: TriggerRow[] = names.map((name) => {
+      const repoEnabled = repoOn.has(name);
+      const hubEnabled = name === "code-review";
+      const drift: TriggerRow["drift"] = name === "smoke-hub" ? [] : repoEnabled === hubEnabled ? ["agent"] : ["enabled", "agent"];
+      return { name, repo: view({ enabled: repoEnabled }), hub: view({ enabled: hubEnabled }), drift, only: null, refs: [] };
+    });
+    const { texts, labels } = render({
+      ...OK,
+      repo: { status: "ok", source: "illuwa-soft/paseo-hub@main (0123456)", count: 15 },
+      hub: { status: "ok", source: HUB_ORIGIN, count: 15 },
+      triggers: rows,
+    });
+    expect(texts).toEqual(expect.arrayContaining(["전체 15", "drift 14", "저장소 켜짐 2", "운영 켜짐 1"]));
+    expect(labels).toHaveLength(15);
+    expect(labels.slice(-2)).toEqual(["taskmarket-decision, drift: enabled, agent", "smoke-hub, 일치"]);
+    const enabledRows = texts.flatMap((text, index) => (text.startsWith("enabled") ? [texts.slice(index, index + 3)] : []));
+    expect(enabledRows).toHaveLength(15);
+    expect(enabledRows[13]).toEqual(["enabled ≠", "켜짐", "꺼짐"]);
+    expect(enabledRows.filter(([label]) => label === "enabled ≠")).toHaveLength(1);
+    expect(enabledRows[labels.indexOf("code-review, drift: agent")]).toEqual(["enabled", "켜짐", "켜짐"]);
   });
 
   it("shows whether each ~/ reference of a running trigger exists", () => {

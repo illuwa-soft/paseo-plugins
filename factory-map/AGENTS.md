@@ -44,7 +44,9 @@ the Hub triggers in `illuwa-soft/paseo-hub` with the ones the running Hub has.
   server. The prompt text stays there; only the `~/` paths of triggers the Hub has enabled leave it,
   as `~/…` with whether they exist under the real `HOME`.
 - **Values, not text, are compared.** Key order and quoting do not count, so a re-export that
-  reorders keys is not drift.
+  reorders keys is not drift. Drift is judged on each field's comparison key (sorted-key JSON of
+  the parsed value), never on the printed view: `true` and `"true"`, or `["a, b"]` and
+  `["a", "b"]`, print alike but differ.
 - **`yaml` is a runtime dependency**, the one exception to "every dependency is a devDependency".
   Neither Node nor the host provides a YAML parser, and this plugin is `private` and installed from
   a directory, so the root rule's reason (an npm install downloading it onto every daemon) does not

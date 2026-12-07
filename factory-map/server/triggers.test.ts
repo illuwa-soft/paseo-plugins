@@ -182,6 +182,27 @@ describe("compareTriggers", () => {
     ]);
   });
 
+  const variant = (enabled: string, draft: string, users: string, repos: string) =>
+    parseTrigger({
+      name: "v.yml",
+      text: `name: v\nenabled: ${enabled}\non:\n  github.pull_request:\n    draft: ${draft}\n    from_users: ${users}\nrun:\n  github:\n    repositories: ${repos}\n`,
+    });
+
+  it("tells a boolean from the same word as a string, and one item with a comma from two items", () => {
+    const base = variant("true", "true", "[a, b]", "[a, b]");
+    const drift = (other: ReturnType<typeof variant>) => compareTriggers([base], [other])[0]?.drift;
+    expect(drift(variant('"true"', "true", "[a, b]", "[a, b]"))).toEqual(["enabled"]);
+    expect(drift(variant("true", '"true"', "[a, b]", "[a, b]"))).toEqual(["filters"]);
+    expect(drift(variant("true", "true", '["a, b"]', "[a, b]"))).toEqual(["filters"]);
+    expect(drift(variant("true", "true", "[a, b]", '["a, b"]'))).toEqual(["repos"]);
+  });
+
+  it("finds no drift in the same values written with other quoting or list style", () => {
+    const base = variant("true", "true", "[a, b]", "[a, b]");
+    const other = variant("true", "true", '["a", \'b\']', "\n      - a\n      - b");
+    expect(compareTriggers([base], [other])[0]?.drift).toEqual([]);
+  });
+
   it("judges no drift when a side is missing", () => {
     expect(compareTriggers(repo, null).every((row) => row.drift.length === 0 && row.only === null && row.hub === null)).toBe(true);
   });

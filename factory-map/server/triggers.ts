@@ -26,8 +26,12 @@ export type LoadTriggersDeps = {
   home?: string;
 };
 
-/** One trigger as parsed: the compared view, plus the prompt, which stays on the server. */
-export type ParsedTrigger = { name: string; view: TriggerView; prompt: string };
+/**
+ * One trigger as parsed: the view the screen prints, the comparison key of each field, and the
+ * prompt, which stays on the server. The view is text for reading; the key keeps each value's type
+ * and array boundaries, so `true` and `"true"`, or `["a, b"]` and `["a", "b"]`, are not equal.
+ */
+export type ParsedTrigger = { name: string; view: TriggerView; key: Record<TriggerField, string>; prompt: string };
 
 type Side = { status: "ok"; source: string; triggers: ParsedTrigger[] } | Extract<SideResult, { status: "error" }>;
 
@@ -50,6 +54,14 @@ function render(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(render).join(", ")}]`;
   if (isRecord(value)) return `{${Object.keys(value).sort().map((key) => `${key}: ${render(value[key])}`).join(", ")}}`;
   return String(value);
+}
+
+/** JSON with map keys sorted: equal for equal values whatever their key order or quoting in YAML. */
+export function canonical(value: unknown): string {
+  if (value === undefined) return "null";
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (isRecord(value)) return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}`;
+  return JSON.stringify(value);
 }
 
 /** Every leaf under `value` as `prefix.path: value`; arrays stay whole, maps are walked in key order. */
@@ -104,17 +116,27 @@ export function parseTrigger(file: YamlFile): ParsedTrigger {
   const on = isRecord(root.on) ? root.on : {};
   const prompt = typeof run.prompt === "string" ? run.prompt : "";
   const part = (value: unknown) => (value === undefined || value === null ? "-" : String(value));
+  const events = Object.keys(on).sort();
+  const headings = promptHeadings(prompt);
 
   return {
     name: typeof root.name === "string" ? root.name : file.name.replace(/\.ya?ml$/, ""),
     prompt,
     view: {
       enabled: typeof root.enabled === "boolean" ? root.enabled : null,
-      on: Object.keys(on).sort(),
-      filters: Object.keys(on).sort().flatMap((event) => leaves(event, on[event])),
+      on: events,
+      filters: events.flatMap((event) => leaves(event, on[event])),
       agent: [agent.provider, agent.model, agent.mode, agent.thinkingOptionId].map(part).join(" · "),
       repos: Array.isArray(github.repositories) ? github.repositories.map(String) : [],
-      headings: promptHeadings(prompt),
+      headings,
+    },
+    key: {
+      enabled: canonical(root.enabled),
+      on: canonical(events),
+      filters: canonical(on),
+      agent: canonical([agent.provider, agent.model, agent.mode, agent.thinkingOptionId]),
+      repos: canonical(github.repositories),
+      headings: canonical(headings),
     },
   };
 }
@@ -251,12 +273,9 @@ function isFsError(error: unknown): boolean {
 // ---------------------------------------------------------------------------------------------
 // Comparing
 
-function same(a: unknown, b: unknown): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
-}
-
-export function driftFields(repo: TriggerView, hub: TriggerView): TriggerField[] {
-  return TRIGGER_FIELDS.filter((field) => !same(repo[field], hub[field]));
+/** The fields whose values differ, judged on the comparison keys and never on the printed view. */
+export function driftFields(repo: ParsedTrigger, hub: ParsedTrigger): TriggerField[] {
+  return TRIGGER_FIELDS.filter((field) => repo.key[field] !== hub.key[field]);
 }
 
 /** Rows for every trigger either side has, by name; drift only when both sides were read. */
@@ -265,17 +284,17 @@ export function compareTriggers(
   hub: ParsedTrigger[] | null,
 ): Omit<TriggerRow, "refs">[] {
   const compared = repo !== null && hub !== null;
-  const byName = (list: ParsedTrigger[] | null) => new Map((list ?? []).map((trigger) => [trigger.name, trigger.view]));
-  const repoViews = byName(repo);
-  const hubViews = byName(hub);
-  const names = [...new Set([...repoViews.keys(), ...hubViews.keys()])].sort();
+  const byName = (list: ParsedTrigger[] | null) => new Map((list ?? []).map((trigger) => [trigger.name, trigger]));
+  const repoTriggers = byName(repo);
+  const hubTriggers = byName(hub);
+  const names = [...new Set([...repoTriggers.keys(), ...hubTriggers.keys()])].sort();
   return names.map((name) => {
-    const r = repoViews.get(name) ?? null;
-    const h = hubViews.get(name) ?? null;
+    const r = repoTriggers.get(name) ?? null;
+    const h = hubTriggers.get(name) ?? null;
     return {
       name,
-      repo: r,
-      hub: h,
+      repo: r?.view ?? null,
+      hub: h?.view ?? null,
       drift: compared && r && h ? driftFields(r, h) : [],
       only: compared && (r === null || h === null) ? (r ? "repo" : "hub") : null,
     };
