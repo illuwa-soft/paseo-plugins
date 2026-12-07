@@ -1,0 +1,16 @@
+{
+  "schema": "install-plan/v1",
+  "source": { "checkout": "/home/user/.local/share/paseo-host/agents", "head": "0123456789abcdef0123456789abcdef01234567" },
+  "entries": [
+    { "path": "/home/user/.claude/agents/implement.md", "owner": "agents.py", "kind": "link", "expected": "/home/user/.local/share/paseo-host/agents/harness/agents/definitions/claude/implement.md", "actual": "/home/user/.local/share/paseo-host/agents/harness/agents/definitions/claude/implement.md", "status": "ok" },
+    { "path": "/home/user/.codex/AGENTS.md", "owner": "agents.py", "kind": "link", "expected": "/home/user/.local/share/paseo-host/agents/harness/AGENTS.md", "actual": "/home/user/.local/share/paseo-host/agents/harness/AGENTS.md", "status": "ok" },
+    { "path": "/home/user/.local/share/paseo-host/factory/retro.md", "owner": "install.py", "kind": "link", "expected": "/home/user/.local/share/paseo-host/agents/harness/factory/retro.md", "actual": "/home/user/.local/share/paseo-host/agents/harness/factory/retro.md", "status": "ok" },
+    { "path": "/home/user/.local/bin/codex-agent", "owner": "install.py", "kind": "link", "expected": "/home/user/.local/share/paseo-host/agents/harness/bin/codex-agent", "actual": "/home/user/src/paseo-host/harness/bin/codex-agent", "status": "drift" },
+    { "path": "/home/user/.paseo/config.json", "owner": "install.py", "kind": "text", "expected": null, "actual": null, "status": "ok" },
+    { "path": "/home/user/.local/state/paseo-host/codex/config.toml", "owner": "install.py", "kind": "text", "expected": null, "actual": null, "status": "drift" },
+    { "path": "/home/user/.codex/hooks/code_review_guard.py", "owner": "install.py", "kind": "link", "expected": "/home/user/.local/share/paseo-host/agents/harness/codex/hooks/code_review_guard.py", "actual": null, "status": "not-link" },
+    { "path": "/home/user/.agents/hooks/new_issue_hitl_guard.py", "owner": "hooks-runbook", "kind": "release-link", "expected": "/home/user/.local/share/paseo-host/agents/harness/hooks/new_issue_hitl_guard.py", "actual": "/home/user/.local/share/paseo-host/releases/r1/harness/hooks/new_issue_hitl_guard.py", "status": "ok" },
+    { "path": "/home/user/.agents/hooks/auto_session_preamble_guard.py", "owner": "hooks-runbook", "kind": "release-link", "expected": "/home/user/.local/share/paseo-host/agents/harness/hooks/auto_session_preamble_guard.py", "actual": null, "status": "missing" },
+    { "path": "/home/user/.claude/hooks/split-gated-commands.sh", "owner": "hooks-runbook", "kind": "release-link", "expected": "/home/user/.local/share/paseo-host/agents/harness/hooks/split-gated-commands.sh", "actual": "/home/user/.local/share/paseo-host/releases/r0/harness/hooks/split-gated-commands.sh", "status": "drift" }
+  ]
+}
