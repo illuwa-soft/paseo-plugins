@@ -50,7 +50,8 @@ export default function contribute(server: PluginServerContext) {
     return { workspaceId: selected ? await selected.worker.browserWorkspace() : null };
   });
   return async () => {
-    // The webhook goes first so no new delivery reaches a stopping poller; then its last writes finish.
+    // The webhook goes first so it accepts no new request; a handler still running then gets PollerStopped
+    // instead of writing state, and runtime.stop() waits for the writes already queued.
     await webhook.stop();
     await runtime.stop();
   };

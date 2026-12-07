@@ -16,6 +16,11 @@ export const PENDING_NOTICE_MS = 10 * 60_000;
 /** How long stop() waits for an in-flight tick and queued state writes, so a hung market call cannot block unload. */
 export const STOP_WAIT_MS = 5_000;
 
+/** A state action queued after stop() is refused, so nothing writes state once stop() has resolved. */
+export class PollerStopped extends Error {
+  constructor() { super("poller_stopped"); }
+}
+
 export interface PollerDeps {
   market(config: Config): Promise<Market>;
   agents(host: Host, root: string): Agents;
@@ -57,7 +62,7 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
   // StateStore.locked still refuses a second process.
   let queue: Promise<unknown> = Promise.resolve();
   function serial<T>(action: () => Promise<T>): Promise<T> {
-    const run = queue.then(action);
+    const run = queue.then(() => { if (stopped) throw new PollerStopped(); return action(); });
     queue = run.catch(() => {});
     return run;
   }
@@ -151,6 +156,7 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
       failures = 0;
       status.phase = config.enabled ? "polling" : "disabled";
     } catch (error) {
+      if (error instanceof PollerStopped) return;
       if (error instanceof HostUnavailable) { status.phase = "waiting-for-host"; return; }
       if (error instanceof VaultLocked) connection = "vault-locked";
       else if (!(error instanceof ModelUnavailable)) connection = "poll-failed";

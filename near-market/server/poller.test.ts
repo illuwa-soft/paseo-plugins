@@ -10,7 +10,7 @@ import { configSchema } from "../shared/contracts";
 import type { Host } from "./agent";
 import { HostUnavailable } from "./delivery";
 import type { Assignment, Market } from "./market-client";
-import { STOP_WAIT_MS, startPoller } from "./poller";
+import { PollerStopped, STOP_WAIT_MS, startPoller } from "./poller";
 
 afterEach(() => { vi.useRealTimers(); });
 
@@ -137,6 +137,15 @@ it("stop() waits for the in-flight tick's state write, and nothing writes after 
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(await readFile(s.statePath, "utf8")).toBe(written);
   } finally { release(); await s.cleanup(); }
+});
+
+it("refuses a delivery after stop() without writing state", async () => {
+  const s = await pollerScenario();
+  await s.poller.stop();
+  try {
+    await expect(s.poller.deliver(s.config, { id: "d-1", event: "message.created", assignmentId: pendingId })).rejects.toBeInstanceOf(PollerStopped);
+    await expect(readFile(s.statePath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  } finally { await s.cleanup(); }
 });
 
 it("stop() gives up waiting on a hung tick after STOP_WAIT_MS", async () => {

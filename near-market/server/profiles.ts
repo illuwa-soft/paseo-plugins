@@ -32,6 +32,8 @@ export function manageProfiles(server: PluginServerContext) {
         await entry.worker.stop();
         entries.delete(handle);
       }
+      // stop() may have run while a removed profile's poller was stopping; start nothing after it.
+      if (stopped) return [];
       return profiles.map((config) => {
         const existing = entries.get(config.handle);
         if (existing) {
@@ -76,6 +78,8 @@ export function manageProfiles(server: PluginServerContext) {
     async stop(): Promise<void> {
       stopped = true;
       unsubscribe();
+      // Wait for a sync in progress, so the pollers collected below are all there will be.
+      await queue;
       const workers = [...entries.values()].map(({ worker }) => worker.stop());
       entries.clear();
       await Promise.all(workers);
