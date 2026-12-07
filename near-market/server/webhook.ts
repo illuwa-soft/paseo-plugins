@@ -34,9 +34,13 @@ type Reason =
 // "not-found" is any path outside the market prefix: answered 404.
 // "stopping" is a request that reached a stopping plugin: 503, so the market retries.
 const QUIET = ["ok", "duplicate", "ping", "pending", "attention", "not-found", "stopping"] as const;
-const quiet: ReadonlySet<string> = new Set(QUIET);
-interface Outcome { status: number; reason: Reason | (typeof QUIET)[number] }
-const isFailure = (reason: Outcome["reason"]): reason is Reason => !quiet.has(reason);
+type Quiet = (typeof QUIET)[number];
+// isFailure narrows to Reason, which is sound only while no reason is in both lists.
+const disjoint: [Extract<Reason, Quiet>] extends [never] ? true : never = true;
+void disjoint;
+const quietReasons: ReadonlySet<string> = new Set(QUIET);
+interface Outcome { status: number; reason: Reason | Quiet }
+const isFailure = (reason: Outcome["reason"]): reason is Reason => !quietReasons.has(reason);
 
 // User-facing notification bodies. They never carry a secret, token, header, or payload text.
 const reasonMessages = (address: string): Record<Reason | "listen-failed", string> => ({
