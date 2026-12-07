@@ -226,16 +226,18 @@ it("submits an active assignment promptly after its worker turn ends and coalesc
   const s = await pollerScenario();
   try {
     s.poller.remember(s.host);
-    await vi.waitFor(() => expect(s.poller.status().phase).toBe("polling"));
+    // Wait until the wake ticks are over and only the regular poll is scheduled, so no tick submits before the hooks.
+    await vi.waitFor(() => {
+      expect(s.poller.status().phase).toBe("polling");
+      expect(s.poller.status().nextPollAt! - Date.now()).toBeGreaterThan(10_000);
+    });
     await mkdir(join(s.home, "plugin-data", "near-market", "deliverables"), { recursive: true });
     await writeFile(join(s.home, "plugin-data", "near-market", "deliverables", `${pendingId}.md`), "# Ready");
     s.agents.idle.mockResolvedValue(true);
-    await new Promise((resolve) => setTimeout(resolve, 20));
     vi.mocked(s.market.assignments).mockClear();
     await Promise.all(Array.from({ length: 5 }, () => s.hooks["agent.turn.after"]!(workerTurn, { paseo: s.host })));
     await vi.waitFor(() => expect(s.market.submit).toHaveBeenCalledWith(pendingId, "# Ready"));
-    // A tick still running from the host wake may submit first; the five hooks then share exactly one poll.
-    await vi.waitFor(() => expect(s.market.assignments).toHaveBeenCalledOnce());
+    // The five hooks share exactly one poll.
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(s.market.assignments).toHaveBeenCalledOnce();
     expect((await s.state()).rows[pendingId].phase).toBe("submitted");
