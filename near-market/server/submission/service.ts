@@ -364,11 +364,16 @@ export function submissionService(deps: SubmissionDeps) {
         if (other) return { event: null, value: { created: false, result: refuse("job_locked", `이 잡의 이전 제출 시도 ${other.attemptId.slice(0, 8)}의 결과가 확인되지 않았습니다`) } };
         const no = (result: SubmitResult) => ({ event: null, value: { created: false as const, result } });
         if (stopping) return no(refuse("submit_busy", STOPPING));
-        const t = now();
-        if (!Number.isFinite(t.getTime())) return no(refuse("clock_unknown", "현재 시각을 확인하지 못했습니다"));
-        if (t.getTime() >= Date.parse(event.expiresAt)) return no(refuse("approval_expired", `확인하는 동안 승인이 ${event.expiresAt}에 만료되었습니다. 다시 승인하세요`));
-        const deadline = expiryOf(t, preview);
-        if (!deadline.ok) return no(refuse(deadline.code, deadline.detail));
+        // The clock, the approval expiry and the job deadlines, read at a given moment.
+        const timeRefusal = (t: Date): SubmitResult | null => {
+          if (!Number.isFinite(t.getTime())) return refuse("clock_unknown", "현재 시각을 확인하지 못했습니다");
+          if (t.getTime() >= Date.parse(event.expiresAt)) return refuse("approval_expired", `확인하는 동안 승인이 ${event.expiresAt}에 만료되었습니다. 다시 승인하세요`);
+          const deadline = expiryOf(t, preview);
+          return deadline.ok ? null : refuse(deadline.code, deadline.detail);
+        };
+        // An early check, so an approval already expired is refused without the reads below.
+        const early = timeRefusal(now());
+        if (early) return no(early);
         let gate: WriteGate;
         try { gate = await deps.gate(); } catch { gate = { mode: "off", reason: "settings_unreadable" }; }
         if (gate.mode !== "pilot") return no({ status: "writes_disabled", reason: gate.reason });
@@ -377,8 +382,13 @@ export function submissionService(deps: SubmissionDeps) {
         let current: CandidateRecord | null;
         try { current = await store.latest(event.jobId); }
         catch { return no(refuse("candidate_store_corrupt", "확인하는 동안 승인 후보를 검증하지 못했습니다. 파일은 그대로 두었고 보내지 않았습니다")); }
-        // No await from here to the returned event: the binding and the held key are the poller's
-        // current in-memory values at the moment the consume is decided.
+        // No await from here to the returned event: the clock is read once more after the last await
+        // (the switch and latest-revision reads may have taken a while), and that one time decides the
+        // approval expiry, the job deadlines, `evaluate` and the consume's `at`. The binding and the
+        // held key are the poller's current in-memory values at the moment the consume is decided.
+        const t = now();
+        const lapsed = timeRefusal(t);
+        if (lapsed) return no(lapsed);
         if (!profile.sameCredential(market)) return no(refuse("credential_changed", "확인하는 동안 명의를 확인한 키가 바뀌어 보내지 않습니다. 명의 재확인 뒤 다시 승인하세요"));
         const fresh = evaluate(event, { latest: current && { revision: current.revision, payloadHash: current.payloadHash }, binding: profile.binding(), now: t });
         if (fresh.state === "stale") return no(refuse("approval_stale", `확인하는 동안 승인이 무효가 되었습니다: ${fresh.staleReasons.map((reason) => staleText[reason] ?? reason).join(", ")}. 다시 준비해 승인하세요`));

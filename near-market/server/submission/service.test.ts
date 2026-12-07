@@ -207,7 +207,10 @@ async function setup(options: { failCommit?: () => boolean; failAfterRename?: ()
     researchFails: false,
     /** The client the identity binding was checked with; replaced to model a key rotation mid-check. */
     held: new MarketClient(TOKEN, market.request),
+    /** Runs on every switch read with its count, before it is answered: lets a test move the clock mid-check. */
+    onGate: (_count: number): void => {},
   };
+  let gateReads = 0;
   const clock = { at: T0 };
   const sleeps: number[] = [];
   const waits = { onSleep: (_count: number): void | Promise<void> => {} };
@@ -226,7 +229,7 @@ async function setup(options: { failCommit?: () => boolean; failAfterRename?: ()
   const services: { drain(): Promise<void> }[] = [];
   made.push({ posts: () => market.posts(), services });
   const make = () => { const service = submissionService({
-    gate: async () => live.gate,
+    gate: async () => { gateReads += 1; live.onGate(gateReads); return live.gate; },
     async profile(name) {
       if (name !== handle) return null;
       return {
@@ -722,6 +725,36 @@ describe("market.bid.submit", () => {
     // The own-bid pages are read last; by then the 10-minute approval has run out.
     context.market.state.onGet = (url) => { if (url.includes("agents/me/bids")) context.clock.at = T0 + 10 * MINUTE; };
     expect(await context.service.submit(input)).toMatchObject({ status: "refused", reasons: [{ code: "approval_expired" }] });
+    expect(context.market.posts()).toHaveLength(0);
+    expect((await ledgerKinds()).map((event) => event.kind)).toEqual(["approval"]);
+  });
+
+  it("refuses and writes nothing when the approval expires during the switch read right before the consume", async () => {
+    const context = await setup();
+    const input = await approved(context);
+    // The second switch read is the one under the locks, after the decision's first clock read.
+    context.live.onGate = (count) => { if (count === 2) context.clock.at = T0 + 10 * MINUTE; };
+    expect(await context.service.submit(input)).toMatchObject({ status: "refused", reasons: [{ code: "approval_expired" }] });
+    expect(context.market.posts()).toHaveLength(0);
+    expect((await ledgerKinds()).map((event) => event.kind)).toEqual(["approval"]);
+  });
+
+  it("refuses and writes nothing when the approval expires during the latest-revision read right before the consume", async () => {
+    const context = await setup();
+    const input = await approved(context);
+    // Armed by the switch read under the locks, so only the latest-revision read that follows it moves the clock.
+    let armed = false;
+    context.live.onGate = (count) => { if (count === 2) armed = true; };
+    const latest = CandidateStore.prototype.latest;
+    const spy = vi.spyOn(CandidateStore.prototype, "latest").mockImplementation(async function (this: CandidateStore, id: string) {
+      const record = await latest.call(this, id);
+      if (armed) context.clock.at = T0 + 10 * MINUTE;
+      return record;
+    });
+    try {
+      expect(await context.service.submit(input)).toMatchObject({ status: "refused", reasons: [{ code: "approval_expired" }] });
+    } finally { spy.mockRestore(); }
+    expect(armed).toBe(true);
     expect(context.market.posts()).toHaveLength(0);
     expect((await ledgerKinds()).map((event) => event.kind)).toEqual(["approval"]);
   });
