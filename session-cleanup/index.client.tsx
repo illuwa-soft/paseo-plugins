@@ -7,7 +7,7 @@ import { CleanupSidebarItem } from "./client/sidebar-item";
 
 export default function contribute(client: PluginClientContext) {
   client.addScreen({ id: SCREEN_ID, title: "세션 정리", Component: CleanupScreen });
-  client.addSidebarFooterItem({ id: SCREEN_ID, title: "세션 정리", Component: CleanupSidebarItem });
+  client.addSidebarHeaderItem({ id: SCREEN_ID, title: "세션 정리", Component: CleanupSidebarItem });
   client.addSettingsScreen({ id: "cleanup", title: "세션 정리", icon: "Archive", Component: CleanupSettingsScreen });
   client.addWorkspaceRowBadgeItem({
     id: "ttl",
