@@ -5,7 +5,7 @@ import { approvalPreview, APPROVAL_POLICY, type ApprovalPreview } from "../../sh
 import { workerRoot } from "../poller";
 import { sha256 } from "../recommend/canonical";
 import type { Candidate } from "./candidate";
-import { payloadHashOf, sha256Text } from "./payload";
+import { canonicalV1, payloadHashOf, sha256Text, wireBodyOf } from "./payload";
 
 /** A profile's approval directory under plugin-data. */
 export function approvalRoot(handle: string): string {
@@ -27,6 +27,8 @@ export interface CandidateRecord {
   content: Record<string, unknown>;
   /** The exact request body string the payload hash binds through its body hash. */
   wireBody: string;
+  /** SHA-256 of the raw job GET body this revision was built from; outside the payload hash. */
+  jobRawSha256: string;
   preview: ApprovalPreview;
 }
 
@@ -51,9 +53,14 @@ export class CandidateStore {
   async read(jobId: string, revision: number): Promise<CandidateRecord> {
     const record = JSON.parse(await readFile(join(this.directory(jobId), `${revision}.json`), "utf8")) as CandidateRecord;
     const request = record.content.request as { bodySha256?: unknown } | undefined;
+    const snapshots = record.content.snapshots as { displaySha256?: unknown } | undefined;
+    const matches = () => typeof record.wireBody === "string" && record.wireBody === wireBodyOf(record.content.bid);
     if (record.revision !== revision || record.schema !== APPROVAL_POLICY.version || payloadHashOf(record.content) !== record.payloadHash
-      || request?.bodySha256 !== sha256Text(record.wireBody)) throw new Error("approval_candidate_mismatch");
-    return { ...record, preview: approvalPreview.parse(record.preview) };
+      || request?.bodySha256 !== sha256Text(record.wireBody) || !matches()) throw new Error("approval_candidate_mismatch");
+    // The preview is bound through the display snapshot hash, so a preview edited on disk is refused too.
+    const preview = approvalPreview.parse(record.preview);
+    if (snapshots?.displaySha256 !== sha256Text(canonicalV1(preview))) throw new Error("approval_candidate_mismatch");
+    return { ...record, preview };
   }
 
   async latest(jobId: string): Promise<CandidateRecord | null> {
@@ -64,18 +71,26 @@ export class CandidateStore {
 
   /**
    * Stores a candidate as the next revision, unless the latest revision already holds the same
-   * payload hash: then that revision is returned and nothing is written.
+   * payload hash: then that revision is returned and nothing is written. The next number follows the
+   * highest number on disk. A latest revision that cannot be read or verified is reported, never
+   * removed or written past, so a damaged file is kept for inspection.
    */
-  async save(approvalId: string, jobId: string, candidate: Candidate): Promise<{ record: CandidateRecord; created: boolean }> {
+  async save(approvalId: string, jobId: string, candidate: Candidate): Promise<{ ok: true; record: CandidateRecord; created: boolean } | { ok: false; revision: number }> {
     const directory = this.directory(jobId);
     for (;;) {
-      const latest = await this.latest(jobId);
-      if (latest && latest.payloadHash === candidate.payloadHash) return { record: latest, created: false };
+      const last = (await this.revisions(jobId)).at(-1);
+      let latest: CandidateRecord | null = null;
+      if (last !== undefined) {
+        try { latest = await this.read(jobId, last); }
+        catch { return { ok: false, revision: last }; }
+      }
+      if (latest && latest.payloadHash === candidate.payloadHash) return { ok: true, record: latest, created: false };
       const record: CandidateRecord = {
-        schema: APPROVAL_POLICY.version, approvalId, revision: (latest?.revision ?? 0) + 1, payloadHash: candidate.payloadHash,
-        preparedAt: this.now().toISOString(), content: candidate.content, wireBody: candidate.wireBody, preview: candidate.preview,
+        schema: APPROVAL_POLICY.version, approvalId, revision: (last ?? 0) + 1, payloadHash: candidate.payloadHash,
+        preparedAt: this.now().toISOString(), content: candidate.content, wireBody: candidate.wireBody, jobRawSha256: candidate.jobRawSha256,
+        preview: candidate.preview,
       };
-      if (await this.place(directory, record)) return { record, created: true };
+      if (await this.place(directory, record)) return { ok: true, record, created: true };
     }
   }
 

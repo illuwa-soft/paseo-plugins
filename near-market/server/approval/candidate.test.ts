@@ -4,6 +4,7 @@ import type { ResearchResult } from "../../shared/research-status";
 import type { BindingRecord } from "../binding";
 import { job } from "../fixtures/fake-market";
 import type { StoredBundle } from "../research/bundle";
+import { resultHashOf } from "../research/result";
 import { buildCandidate, type CandidateSource, type Candidate } from "./candidate";
 import { sha256Text } from "./payload";
 
@@ -25,12 +26,17 @@ const bundle = {
   criteria: { criteriaHash: "c".repeat(64) },
 } as unknown as StoredBundle;
 
-const result: ResearchResult = {
+const sealed = (document: Omit<ResearchResult, "resultHash"> & { resultHash?: string }): ResearchResult => {
+  const { resultHash: _old, ...content } = document;
+  return { ...content, resultHash: resultHashOf(content) } as ResearchResult;
+};
+
+const result: ResearchResult = sealed({
   schema: "research-result-v1", requestId: "a".repeat(64), attemptId: "attempt-1", inputHash: "b".repeat(64), commit: "a".repeat(40), scope: null,
   status: "ready_draft", proposalDraft: { text: "합성 제안서 초안\n둘째 줄", checks: [] }, evidence: [], checkedAndFine: [], rejectedHypotheses: [],
   cost: { incurred: "1", reserved: "0", remaining: "2", low: null, base: null, high: null, units: "USDC", rateVersion: "t1" },
-  netLow: null, netBase: null, netHigh: null, checkpoint: null, unknowns: ["나머지 1건"], nextEvidence: [], resultHash: "9".repeat(64),
-} as unknown as ResearchResult;
+  netLow: null, netBase: null, netHigh: null, checkpoint: null, unknowns: ["나머지 1건"], nextEvidence: [],
+} as unknown as ResearchResult);
 
 const binding: BindingRecord = {
   version: 1, account: "illuwa-soft", credentialBindingId: "22222222-2222-4222-8222-222222222222", status: "verified", reason: null, trigger: "first-check",
@@ -40,7 +46,7 @@ const binding: BindingRecord = {
 const terms: ApprovalTerms = { slaSeconds: 86_400, verifiableOffered: false };
 
 function source(patch: Partial<CandidateSource> = {}): CandidateSource {
-  return { research: { claimKey: "a".repeat(64), attemptId: "attempt-1", result, bundle }, binding, job: { ok: true, job: JOB }, terms, now: NOW, ...patch };
+  return { research: { claimKey: "a".repeat(64), attemptId: "attempt-1", result, bundle }, binding, job: { ok: true, job: JOB, rawSha256: "0".repeat(64) }, terms, now: NOW, ...patch };
 }
 function built(patch: Partial<CandidateSource> = {}): Candidate {
   const output = buildCandidate(source(patch));
@@ -53,8 +59,8 @@ function codes(patch: Partial<CandidateSource> = {}): RefusalCode[] {
   return output.reasons.map((reason) => reason.code);
 }
 const withTerms = (patch: Partial<ApprovalTerms>) => ({ terms: { ...terms, ...patch } });
-const withJob = (patch: Record<string, unknown>) => ({ job: { ok: true as const, job: { ...JOB, ...patch } } });
-const withResult = (patch: Partial<ResearchResult>) => ({ research: { claimKey: "a".repeat(64), attemptId: "attempt-1", result: { ...result, ...patch }, bundle } });
+const withJob = (patch: Record<string, unknown>) => ({ job: { ok: true as const, job: { ...JOB, ...patch }, rawSha256: "1".repeat(64) } });
+const withResult = (patch: Partial<ResearchResult>) => ({ research: { claimKey: "a".repeat(64), attemptId: "attempt-1", result: sealed({ ...result, ...patch }), bundle } });
 
 describe("approved-bid-v1 candidate", () => {
   it("fixes the request, the principal, the research hashes and the money in decimal strings", () => {
@@ -64,7 +70,7 @@ describe("approved-bid-v1 candidate", () => {
     expect(candidate.preview).toMatchObject({ amount: "30", inputsAmount: "30", fee: "1.5", payout: "28.5", quote: false, validUntil: { state: "omitted" },
       principal: { agentId: AGENT, handle: "illuwa-agent", credentialBindingId: binding.credentialBindingId }, myselfConfirmedAt: "2026-12-06T00:00:00.000Z" });
     expect(candidate.content).toMatchObject({
-      research: { inputHash: "b".repeat(64), resultHash: "9".repeat(64), attemptId: "attempt-1" },
+      research: { inputHash: "b".repeat(64), resultHash: result.resultHash, attemptId: "attempt-1" },
       principal: { credentialBindingId: binding.credentialBindingId },
       bid: { agentId: { state: "value", value: AGENT }, asSelf: { state: "omitted" }, handle: { state: "omitted" } },
       request: candidate.request, snapshots: candidate.snapshots,
@@ -85,11 +91,23 @@ describe("approved-bid-v1 candidate", () => {
       built(withTerms({ slaSeconds: 86_401 })),
       built(withTerms({ verifiableOffered: true })),
       built(withResult({ proposalDraft: { text: `${result.proposalDraft!.text} `, checks: [] } })),
-      built(withResult({ resultHash: "8".repeat(64) })),
+      built(withResult({ unknowns: ["다른 미확인"] })),
       built({ binding: { ...binding, credentialBindingId: "33333333-3333-4333-8333-333333333333" } }),
       built(withJob({ title: "공고 제목 변경" })),
+      built(withJob({ description: `${JOB.description as string}\n추가 조건` })),
+      built(withJob({ entriesCloseAt: "2026-12-20T00:00:00Z" })),
     ].map((candidate) => candidate.payloadHash);
     expect(new Set([base, ...changed]).size).toBe(changed.length + 1);
+  });
+
+  it("keeps the payload hash when only volatile job fields change, and records the raw body hash outside it", () => {
+    const first = built();
+    const volatile = built(withJob({ updatedAt: "2026-12-07T05:00:00Z", currentMaxSlots: 3, creator: { displayName: "다른 표시명" } }));
+    expect(volatile.payloadHash).toBe(first.payloadHash);
+    expect(volatile.jobRawSha256).toBe("1".repeat(64));
+    expect(first.jobRawSha256).toBe("0".repeat(64));
+    expect(first.content.job).toMatchObject({ titleSha256: sha256Text(JOB.title as string), descriptionSha256: sha256Text(JOB.description as string) });
+    expect(first.content.job).not.toHaveProperty("snapshotSha256");
   });
 
   it("normalizes an amount equal to A and refuses one that only rounding would make valid", () => {
@@ -136,6 +154,21 @@ describe("refusals", () => {
     const accepted = built({ ...quote, ...withTerms({ validUntil: "2026-12-21T01:00:00Z" }) });
     expect(JSON.parse(accepted.wireBody).validUntil).toBe("2026-12-21T01:00:00Z");
     expect(accepted.preview.validUntil).toEqual({ state: "value", value: "2026-12-21T01:00:00Z" });
+  });
+
+  it("refuses a registered result whose hash or input no longer matches, before anything else", () => {
+    const tampered = { ...result, unknowns: ["바뀐 내용"] };
+    const output = buildCandidate(source({ research: { claimKey: "a".repeat(64), attemptId: "attempt-1", result: tampered, bundle }, binding: null }));
+    expect(output).toEqual({ ok: false, reasons: [{ code: "research_mismatch", detail: "조사 결과 내용이 resultHash와 맞지 않습니다" }] });
+    expect(codes(withResult({ inputHash: "7".repeat(64) }))).toEqual(["research_mismatch"]);
+  });
+
+  it("explains a missing identity check and an amount other than A in operator terms", () => {
+    const missing = buildCandidate(source({ binding: null }));
+    expect(missing.ok ? null : missing.reasons).toEqual([{ code: "identity_needs_check", detail: "데몬 시작 뒤 첫 명의 확인 전입니다(대시보드 새로고침 후 다시 시도)" }]);
+    const other = buildCandidate(source(withTerms({ amount: "31" })));
+    expect(other.ok ? null : other.reasons).toEqual([{ code: "amount_not_inputs",
+      detail: "제안 금액 31가 조사 당시 제안 예정액(A) 30(출처 proposed)와 다릅니다. 다른 금액은 운영 입력 수정 뒤 새 조사가 필요합니다" }]);
   });
 
   it("refuses a result that is not a ready draft, an unreadable job and another job", () => {

@@ -53,6 +53,10 @@ export function ApprovalPrepare({ handle, claimKey, colors }: { handle: string; 
       {result && refusalLines(result).map((line, index) => <Text key={index} style={{ fontSize: 12, lineHeight: 18, color: colors[line.tone] }}>{line.text}</Text>)}
       {result?.status === "prepared" && <View style={{ gap: 2, padding: 8, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
         {previewLines(result).map((line, index) => <Text key={index} selectable style={{ fontSize: 12, lineHeight: 18, color: colors[line.tone] }}>{line.text}</Text>)}
+        <Text style={{ fontSize: 12, fontWeight: "600", color: colors.foreground }}>공고 원문</Text>
+        {!result.preview.description
+          ? <Text style={{ fontSize: 12, color: colors.statusWarning }}>원문 없음</Text>
+          : <Text selectable style={{ fontSize: 12, lineHeight: 18, color: colors.foreground }}>{result.preview.description}</Text>}
         <Text style={{ fontSize: 12, fontWeight: "600", color: colors.foreground }}>제안서 (보낼 원문 그대로)</Text>
         <Text selectable style={{ fontSize: 12, lineHeight: 18, fontFamily: "monospace", color: colors.foreground }}>{result.preview.proposal}</Text>
       </View>}

@@ -37,7 +37,7 @@ export function isQuoteJob(job: Record<string, unknown>): boolean {
 export const refusalCodes = [
   "not_usdc", "identity_needs_check", "principal_not_self", "sla_out_of_range", "amount_invalid", "quote_fields_on_non_quote",
   "research_not_found", "research_not_ready", "job_unavailable", "job_mismatch", "amount_not_inputs",
-  "quote_valid_until_missing", "quote_valid_until_invalid",
+  "quote_valid_until_missing", "quote_valid_until_invalid", "research_mismatch", "candidate_store_corrupt",
 ] as const;
 export type RefusalCode = typeof refusalCodes[number];
 const refusal = z.object({ code: z.enum(refusalCodes), detail: z.string() });

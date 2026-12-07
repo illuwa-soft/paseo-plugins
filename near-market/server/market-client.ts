@@ -40,8 +40,6 @@ export interface Market {
   profile?(idOrHandle: string): Promise<PublicProfile>;
   /** Whether another client was made from the same key; the key never leaves the client. */
   sameCredential?(other: Market): boolean;
-  /** One job's current detail, read with GET only. */
-  job?(id: string): Promise<Record<string, unknown>>;
   assignments(): Promise<Assignment[]>;
   start(id: string): Promise<void>;
   /** Posts the start notice for a round; the clientRequestId makes a retry a no-op. */
@@ -146,11 +144,25 @@ export class MarketClient implements Market {
     return publicProfileSchema.parse(await this.call(`agents/${encodeURIComponent(idOrHandle)}`));
   }
   /**
-   * One job as the market shows it now, read with GET only (#76). The record is returned whole, so
-   * the approval candidate hashes exactly what was read; only the jobId is required to be present.
+   * One job as the market shows it now, read with GET only (#76), with the raw response text so the
+   * caller can record a hash of exactly what was read. A non-2xx status throws a MarketError, a body
+   * that is not JSON a SyntaxError, and a record without a jobId a ZodError.
    */
-  async job(id: string): Promise<Record<string, unknown>> {
-    return z.object({ jobId: z.string() }).passthrough().parse(await this.call(`jobs/${encodeURIComponent(id)}`));
+  async job(id: string): Promise<{ job: Record<string, unknown>; raw: string }> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30_000);
+    try {
+      const response = await this.request(`${MARKET_API_BASE}jobs/${encodeURIComponent(id)}`, {
+        method: "GET", redirect: "error", signal: controller.signal,
+        headers: { Authorization: `Bearer ${this.token}`, Accept: "application/json" },
+      });
+      if (!response.ok) {
+        const delay = Number(response.headers.get("retry-after"));
+        throw new MarketError(response.status, Number.isFinite(delay) ? Math.max(0, delay * 1000) : 0);
+      }
+      const raw = await response.text();
+      return { job: z.object({ jobId: z.string() }).passthrough().parse(JSON.parse(raw)), raw };
+    } finally { clearTimeout(timer); }
   }
   /** Compares keys in memory only, so a rotation is noticed without storing or hashing the key. */
   sameCredential(other: Market): boolean {

@@ -1,11 +1,13 @@
 import type { ApprovalPrepareResult, ApprovalTerms } from "../../shared/approval";
 import type { BindingRecord } from "../binding";
-import { MarketError, VaultLocked } from "../market-client";
+import { ZodError } from "zod";
+import { MarketError, TokenInvalid, VaultLocked } from "../market-client";
 import { buildCandidate, type JobRead, type RegisteredResearch } from "./candidate";
+import { sha256Text } from "./payload";
 import { approvalIdOf, approvalRoot, CandidateStore } from "./store";
 
 /** The job GET the preparation reads; it is the only market call this service can make. */
-export interface JobReader { job(id: string): Promise<Record<string, unknown>> }
+export interface JobReader { job(id: string): Promise<{ job: Record<string, unknown>; raw: string }> }
 
 /** What preparation needs of one configured profile. */
 export interface ApprovalProfile {
@@ -23,11 +25,17 @@ export interface ApprovalDeps {
   now?(): Date;
 }
 
-/** Why the job could not be read, without anything taken from the key or the response body. */
-function jobFailure(error: unknown): string {
+/**
+ * Why the job could not be read. Every text is a constant or an HTTP status: nothing is taken from
+ * the key, the vault output, an error message or the response body.
+ */
+export function jobFailure(error: unknown): string {
   if (error instanceof VaultLocked) return "Bitwarden 보관함이 잠겨 잡을 조회하지 못했습니다";
+  if (error instanceof TokenInvalid) return "Bitwarden의 에이전트 키 형식이 올바르지 않아 잡을 조회하지 않았습니다";
+  if (error instanceof Error && error.message === "vault_item_unavailable") return "Bitwarden에서 에이전트 키 항목을 읽지 못해 잡을 조회하지 않았습니다";
   if (error instanceof MarketError) return `잡 조회 HTTP ${error.status}`;
-  return "잡 조회 실패(네트워크 또는 응답 형식)";
+  if (error instanceof ZodError || error instanceof SyntaxError) return "잡 조회 응답 형식 오류(JSON이 아니거나 jobId 없음)";
+  return "잡 조회 실패(네트워크 또는 시간 초과)";
 }
 
 /**
@@ -40,7 +48,10 @@ export function approvalService(deps: ApprovalDeps) {
   const now = deps.now ?? (() => new Date());
 
   async function readJob(profile: ApprovalProfile, jobId: string): Promise<JobRead> {
-    try { return { ok: true, job: await (await profile.market()).job(jobId) }; }
+    try {
+      const read = await (await profile.market()).job(jobId);
+      return { ok: true, job: read.job, rawSha256: sha256Text(read.raw) };
+    }
     catch (error) { return { ok: false, detail: jobFailure(error) }; }
   }
 
@@ -55,7 +66,11 @@ export function approvalService(deps: ApprovalDeps) {
     if (!built.ok) return { status: "refused", reasons: built.reasons };
 
     const approvalId = approvalIdOf(input.handle, jobId);
-    const { record, created } = await new CandidateStore(root(input.handle), now).save(approvalId, jobId, built.candidate);
+    const saved = await new CandidateStore(root(input.handle), now).save(approvalId, jobId, built.candidate);
+    if (!saved.ok) {
+      return { status: "refused", reasons: [{ code: "candidate_store_corrupt", detail: `저장된 승인 후보 r${saved.revision}을 읽지 못했습니다. 파일은 그대로 두었고, 확인 전에는 새 후보를 만들지 않습니다` }] };
+    }
+    const { record, created } = saved;
     return {
       status: "prepared", approvalId, revision: record.revision, payloadHash: record.payloadHash, created, preparedAt: record.preparedAt,
       request: built.candidate.request, snapshots: built.candidate.snapshots, preview: record.preview,

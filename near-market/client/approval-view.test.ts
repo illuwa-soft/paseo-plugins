@@ -8,7 +8,7 @@ const prepared: Extract<ApprovalPrepareResult, { status: "prepared" }> = {
   snapshots: { displaySha256: "c".repeat(64), evidenceSha256: "d".repeat(64) },
   preview: {
     jobId: "job-1", title: "합성 공고", description: null, jobKind: "standard", jobStatus: "open", quote: false,
-    budgetAmount: "50", budgetToken: "USDC", requiresVerifiable: true, minBuilderVerification: "none", entriesCloseAt: null, quoteDeadlineAt: null,
+    budgetAmount: "50", budgetToken: "USDC", requiresVerifiable: true, minBuilderVerification: "none", entriesCloseAt: "2026-12-09T00:00:00Z", quoteDeadlineAt: null,
     principal: { agentId: "agent-1", handle: "illuwa-agent", credentialBindingId: "22222222-2222-4222-8222-222222222222" },
     amount: "30", inputsAmount: "30", fee: "1.5", payout: "28.5",
     costLow: "2", costBase: "3", costHigh: null, netLow: "24.5", netBase: "25.5", netHigh: null,
@@ -21,6 +21,8 @@ const prepared: Extract<ApprovalPrepareResult, { status: "prepared" }> = {
 describe("wording", () => {
   it("labels every refusal code in Korean and lists each reason with its detail", () => {
     for (const code of refusalCodes) expect(refusalLabel(code)).toMatch(/[가-힣]/);
+    expect(refusalLabel("candidate_store_corrupt")).toBe("저장된 승인 후보 파일 손상");
+    expect(refusalLabel("research_mismatch")).toBe("조사 결과 해시 불일치");
     const refused: ApprovalPrepareResult = { status: "refused", reasons: [{ code: "not_usdc", detail: "공고 통화 NEAR" }, { code: "identity_needs_check", detail: "명의 확인 기록 없음" }] };
     expect(prepareMessage(refused)).toEqual({ text: "승인 후보를 만들지 않았습니다: USDC 공고가 아님, 에이전트 명의 확인 필요", color: "statusDanger" });
     expect(refusalLines(refused)).toEqual([
@@ -50,8 +52,10 @@ describe("wording", () => {
     expect(lines.map((line) => line.text)).toEqual([
       "합성 공고 · standard · open",
       "공고 예산 50 USDC",
+      "응모 마감 2026-12-09T00:00:00Z",
+      "quote 마감 없음",
       "입찰 명의 illuwa-agent (agentId agent-1) · 키 바인딩 22222222-222",
-      "제안 금액 30 USDC · 수수료 1.5 USDC · 수령 예상 28.5 USDC",
+      "제안 금액 30 USDC · 수수료 5% 1.5 USDC · 실수령 하한 28.5 USDC",
       "비용 2 USDC / 3 USDC / 미확인 · 순수익 24.5 USDC / 25.5 USDC / 미확인 (낮음/기준/높음, 단가표 t1)",
       "SLA 1일 1시간 (90000초) · 검증 가능 결과 미제공",
       `조사 결과 ${"9".repeat(12)} · 근거 2건`,
@@ -61,10 +65,11 @@ describe("wording", () => {
       "미확인 1건: 나머지 1건",
     ]);
     expect(lines.filter((line) => line.tone === "statusWarning")).toHaveLength(3);
-    const quote = previewLines({ ...prepared, preview: { ...prepared.preview, quote: true, validUntil: { state: "value", value: "2026-12-10T00:00:00Z" }, myselfConfirmedAt: "2026-12-06T09:30:00.000Z" } });
+    const quote = previewLines({ ...prepared, preview: { ...prepared.preview, quote: true, validUntil: { state: "value", value: "2026-12-10T00:00:00Z" }, quoteDeadlineAt: "2026-12-08T12:00:00Z", myselfConfirmedAt: "2026-12-06T09:30:00.000Z" } });
     expect(quote[0]!.text).toBe("합성 공고 · standard (quote) · open");
-    expect(quote[5]!.text).toBe("SLA 1일 1시간 (90000초) · 검증 가능 결과 미제공 · quote 유효 기한 2026-12-10T00:00:00Z");
-    expect(quote[7]).toEqual({ text: "Myself 입찰 확인 2026-12-06 09:30", tone: "foregroundMuted" });
+    expect(quote[3]!.text).toBe("quote 마감 2026-12-08T12:00:00Z");
+    expect(quote[7]!.text).toBe("SLA 1일 1시간 (90000초) · 검증 가능 결과 미제공 · quote 유효 기한 2026-12-10T00:00:00Z");
+    expect(quote[9]).toEqual({ text: "Myself 입찰 확인 2026-12-06 09:30", tone: "foregroundMuted" });
   });
 });
 

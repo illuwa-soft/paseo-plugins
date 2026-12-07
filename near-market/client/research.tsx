@@ -114,7 +114,7 @@ export function ResearchStatusDetail({ handle, entry, colors, openAgent, onChang
       </Pressable>}
     </View>
     {message && <Text accessibilityRole="alert" style={{ fontSize: 12, color: colors[message.color] }}>{message.text}</Text>}
-    {canPrepare(entry) && <ApprovalPrepare handle={handle} claimKey={entry.claimKey} colors={colors} />}
+    {canPrepare(entry) && <ApprovalPrepare key={`${entry.claimKey}:${entry.attemptId}`} handle={handle} claimKey={entry.claimKey} colors={colors} />}
   </View>;
 }
 

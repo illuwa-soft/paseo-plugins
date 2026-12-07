@@ -60,6 +60,9 @@ export interface BidFields {
  * The exact request body #78 will send, as a string. The key order is fixed here and the string is
  * stored, so what was hashed is byte for byte what would be sent. JSON.stringify escapes only
  * quotes, backslashes and control characters, which JSON.parse turns back into the same proposal.
+ *
+ * Contract for #78: it sends the stored `record.wireBody` string as the fetch body exactly as it is,
+ * and never parses and re-serializes it.
  */
 export function wireBody(fields: BidFields): string {
   const body: Record<string, unknown> = {
@@ -84,4 +87,22 @@ export function bidPath(jobId: string): string {
  */
 export function payloadHashOf(content: Record<string, unknown>): string {
   return sha256Text(canonicalV1({ canonical: APPROVAL_POLICY.canonical, schema: APPROVAL_POLICY.version, content }));
+}
+
+const isField = (value: unknown): value is OptionalField<unknown> => typeof value === "object" && value !== null
+  && ((value as { state?: unknown }).state === "omitted" || (value as { state?: unknown }).state === "value");
+
+/**
+ * The wire body the `bid` section of a candidate's content describes. A stored record is only
+ * trusted when its wire body is this exact string; anything malformed throws.
+ */
+export function wireBodyOf(bid: unknown): string {
+  const record = bid as Record<string, unknown> | null;
+  if (typeof record !== "object" || record === null) throw new Error("approval_bid_malformed");
+  const { amount, proposal, slaSeconds, verifiableOffered, validUntil, agentId, asSelf, handle } = record;
+  if (typeof amount !== "string" || typeof proposal !== "string" || typeof slaSeconds !== "number" || typeof verifiableOffered !== "boolean"
+    || !isField(validUntil) || !isField(agentId) || agentId.state !== "value" || typeof agentId.value !== "string"
+    || (validUntil.state === "value" && typeof validUntil.value !== "string")
+    || !isField(asSelf) || asSelf.state !== "omitted" || !isField(handle) || handle.state !== "omitted") throw new Error("approval_bid_malformed");
+  return wireBody({ amount, proposal, slaSeconds, verifiableOffered, validUntil: validUntil as OptionalField<string>, agentId: agentId.value });
 }

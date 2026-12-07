@@ -5,6 +5,7 @@ import type { ResearchResult } from "../../shared/research-status";
 import type { BindingRecord } from "../binding";
 import { canonical, sha256 } from "../recommend/canonical";
 import type { StoredBundle } from "../research/bundle";
+import { resultHashOf } from "../research/result";
 import { bidPath, canonicalV1, omitted, payloadHashOf, sha256Text, valued, wireBody, type OptionalField } from "./payload";
 
 /** A registered research-result-v1 (#75) and the bundle it ran on; the only source of research hashes. */
@@ -15,8 +16,8 @@ export interface RegisteredResearch {
   bundle: StoredBundle;
 }
 
-/** The latest job GET: the JobView as the market returned it, or why it could not be read. */
-export type JobRead = { ok: true; job: Record<string, unknown> } | { ok: false; detail: string };
+/** The latest job GET: the JobView as the market returned it and the SHA-256 of its raw body, or why it could not be read. */
+export type JobRead = { ok: true; job: Record<string, unknown>; rawSha256: string } | { ok: false; detail: string };
 
 export interface CandidateSource {
   research: RegisteredResearch;
@@ -31,6 +32,8 @@ export interface Candidate {
   content: Record<string, unknown>;
   payloadHash: string;
   wireBody: string;
+  /** SHA-256 of the raw job GET body. Kept beside the candidate, outside the payload hash. */
+  jobRawSha256: string;
   request: { method: "POST"; path: string; bodySha256: string };
   snapshots: { displaySha256: string; evidenceSha256: string };
   preview: ApprovalPreview;
@@ -82,14 +85,23 @@ export function buildCandidate(source: CandidateSource): Built {
   const { result, bundle } = research;
   const reasons: Refusal[] = [];
 
+  // The registered copy is checked once more right before it is bound: its own hash, and that it ran on this bundle.
+  if (resultHashOf(result as unknown as Record<string, unknown>) !== result.resultHash) {
+    return { ok: false, reasons: [{ code: "research_mismatch", detail: "조사 결과 내용이 resultHash와 맞지 않습니다" }] };
+  }
+  if (result.inputHash !== bundle.bundleHash) {
+    return { ok: false, reasons: [{ code: "research_mismatch", detail: `조사 결과 inputHash가 조사 번들 ${bundle.bundleHash.slice(0, 12)}와 다릅니다` }] };
+  }
+
   const proposal = result.status === "ready_draft" ? result.proposalDraft?.text ?? null : null;
   if (proposal === null) reasons.push({ code: "research_not_ready", detail: `조사 결과 ${result.status}${result.proposalDraft ? "" : ", 제안서 초안 없음"}: ready_draft 초안만 승인 준비할 수 있습니다` });
 
   const verified = binding?.status === "verified" && binding.agentId !== null && binding.handle !== null ? binding : null;
-  if (!verified) reasons.push({ code: "identity_needs_check", detail: binding ? `명의 확인 필요${binding.reason ? ` (${binding.reason})` : ""}` : "명의 확인 기록 없음" });
+  if (!verified) reasons.push({ code: "identity_needs_check", detail: binding ? `명의 확인 필요${binding.reason ? ` (${binding.reason})` : ""}` : "데몬 시작 뒤 첫 명의 확인 전입니다(대시보드 새로고침 후 다시 시도)" });
   reasons.push(...principalRefusals(terms, verified?.agentId ?? null));
 
   const job = source.job.ok ? source.job.job : null;
+  const jobRawSha256 = source.job.ok ? source.job.rawSha256 : null;
   if (!source.job.ok) reasons.push({ code: "job_unavailable", detail: source.job.detail });
   else if (job && job.jobId !== bundle.job.jobId) reasons.push({ code: "job_mismatch", detail: `잡 조회 결과 ${String(job.jobId)}가 조사 대상 ${bundle.job.jobId}와 다릅니다` });
 
@@ -103,7 +115,7 @@ export function buildCandidate(source: CandidateSource): Built {
   let amount: string | null = null;
   if (!checked.ok) reasons.push({ code: "amount_invalid", detail: `${terms.amount ?? inputsAmount}: ${amountErrorText(checked.error)}` });
   else if (inputsAmount === "" || compareDecimal(checked.value, inputsAmount) !== 0) {
-    reasons.push({ code: "amount_not_inputs", detail: `제안 금액 ${checked.value}가 운영 입력의 제안 예정액(A) ${inputsAmount || "없음"}과 다릅니다. 운영 입력을 먼저 고치세요` });
+    reasons.push({ code: "amount_not_inputs", detail: `제안 금액 ${checked.value}가 조사 당시 제안 예정액(A) ${inputsAmount || "없음"}(출처 ${bundle.economics.amountSource ?? "없음"})와 다릅니다. 다른 금액은 운영 입력 수정 뒤 새 조사가 필요합니다` });
   } else amount = checked.value;
 
   const quote = job ? isQuoteJob(job) : false;
@@ -117,7 +129,7 @@ export function buildCandidate(source: CandidateSource): Built {
     if ("refusal" in until) reasons.push(until.refusal); else validUntil = until.field;
   }
 
-  if (reasons.length > 0 || !verified || !job || amount === null || proposal === null || validUntil === null) return { ok: false, reasons };
+  if (reasons.length > 0 || !verified || !job || jobRawSha256 === null || amount === null || proposal === null || validUntil === null) return { ok: false, reasons };
 
   const agentId = verified.agentId!;
   const handle = verified.handle!;
@@ -173,7 +185,11 @@ export function buildCandidate(source: CandidateSource): Built {
       standardSla: APPROVAL_POLICY.standardSla, quoteSla: APPROVAL_POLICY.quoteSla,
     },
     job: {
-      jobId: bundle.job.jobId, snapshotSha256: sha256(canonical(job)), boardSnapshotSha256: bundle.job.sha256,
+      // Only the fields a bid depends on are bound. Volatile fields such as updatedAt or currentMaxSlots
+      // stay out, so a re-read that changes nothing that matters gives the same payload hash (#68).
+      jobId: bundle.job.jobId, boardSnapshotSha256: bundle.job.sha256,
+      titleSha256: preview.title === null ? null : sha256Text(preview.title),
+      descriptionSha256: preview.description === null ? null : sha256Text(preview.description),
       jobKind: preview.jobKind, status: preview.jobStatus, quote, budgetToken: preview.budgetToken, budgetAmount: preview.budgetAmount,
       requiresVerifiable: preview.requiresVerifiable, minBuilderVerification: preview.minBuilderVerification,
       entriesCloseAt: preview.entriesCloseAt, quoteDeadlineAt: preview.quoteDeadlineAt,
@@ -190,5 +206,5 @@ export function buildCandidate(source: CandidateSource): Built {
     request,
     snapshots,
   };
-  return { ok: true, candidate: { content, payloadHash: payloadHashOf(content), wireBody: body, request, snapshots, preview } };
+  return { ok: true, candidate: { content, payloadHash: payloadHashOf(content), wireBody: body, jobRawSha256, request, snapshots, preview } };
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { APPROVAL_POLICY } from "../../shared/approval";
-import { bidPath, canonicalV1, omitted, payloadHashOf, sha256Text, valued, wireBody } from "./payload";
+import { bidPath, canonicalV1, omitted, payloadHashOf, sha256Text, valued, wireBody, wireBodyOf } from "./payload";
 
 describe("canonical-json.v1", () => {
   it("sorts keys at every depth, so key order never changes the text", () => {
@@ -60,6 +60,15 @@ describe("wire body", () => {
     const quote = wireBody({ amount: "30", proposal: "p", slaSeconds: 600, verifiableOffered: false, validUntil: valued("2026-12-10T00:00:00Z"), agentId: "agent-1" });
     expect(Object.keys(JSON.parse(quote))).toEqual(["amount", "proposal", "slaSeconds", "verifiableOffered", "validUntil", "agentId"]);
     expect(standard).not.toMatch(/asSelf|handle/);
+  });
+
+  it("rebuilds the exact wire body from a candidate's bid section and refuses a malformed one", () => {
+    const fields = { amount: "30", proposal: "p\r\n", slaSeconds: 600, verifiableOffered: false, validUntil: valued("2026-12-10T00:00:00Z"), agentId: "agent-1" };
+    const bid = { ...fields, agentId: valued("agent-1"), asSelf: omitted, handle: omitted };
+    expect(wireBodyOf(bid)).toBe(wireBody(fields));
+    for (const broken of [{ ...bid, asSelf: valued(true) }, { ...bid, handle: valued("h") }, { ...bid, agentId: omitted }, { ...bid, slaSeconds: "600" }, null]) {
+      expect(() => wireBodyOf(broken)).toThrow("approval_bid_malformed");
+    }
   });
 
   it("encodes the job id in the bid path", () => {

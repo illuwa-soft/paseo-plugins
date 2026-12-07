@@ -9,7 +9,7 @@ import { RESULT_FILE } from "../../shared/research-status";
 import type { Host } from "../agent";
 import type { BindingRecord } from "../binding";
 import { fakeMarket, job, TOKEN } from "../fixtures/fake-market";
-import { MarketClient, VaultLocked } from "../market-client";
+import { MarketClient, TokenInvalid, VaultLocked } from "../market-client";
 import { sha256 } from "../recommend/canonical";
 import { startRecommendations } from "../recommend/service";
 import { recommendationRoot } from "../recommend/store";
@@ -99,9 +99,9 @@ async function setup(options: { status?: string } = {}) {
   await mkdir(directory, { recursive: true });
   await writeFile(join(directory, RESULT_FILE), JSON.stringify({ ...document, resultHash: resultHashOf(document) }));
 
-  const market = fakeMarket([]);
   let binding: BindingRecord | null = verified;
-  let jobReader: () => Promise<JobReader> = async () => new MarketClient(TOKEN, market.request);
+  // Each test sets its own reader and asserts on that reader's recorded calls.
+  let jobReader: () => Promise<JobReader> = async () => { throw new Error("no reader set"); };
   const clock = { at: T0 };
   const service = approvalService({
     async profile(name) { return name === handle ? { binding: () => binding, market: () => jobReader() } : null; },
@@ -109,7 +109,7 @@ async function setup(options: { status?: string } = {}) {
     now: () => new Date(clock.at),
   });
   return {
-    service, market, board, recommendations, claimKey: context.claimKey, create, clock,
+    service, board, recommendations, claimKey: context.claimKey, create, clock,
     setBinding(value: BindingRecord | null) { binding = value; },
     setReader(reader: () => Promise<JobReader>) { jobReader = reader; },
   };
@@ -126,7 +126,9 @@ describe("market.approval.prepare", () => {
   it("writes an immutable candidate revision from a GET only, and reads it back from plugin-data", async () => {
     const context = await setup();
     try {
-      const reader = fakeMarket([{ body: job(3) }, { body: job(3) }, { body: job(3, { title: "바뀐 제목" }) }]);
+      // The second read differs only in volatile fields; the third changes the job's description.
+      const reader = fakeMarket([{ body: job(3) }, { body: job(3, { updatedAt: "2026-12-07T05:00:00Z", currentMaxSlots: 3 }) },
+        { body: job(3, { description: "바뀐 공고 원문" }) }]);
       context.setReader(async () => new MarketClient(TOKEN, reader.request));
 
       const first = await context.service.prepare({ handle, claimKey: context.claimKey, terms });
@@ -142,8 +144,10 @@ describe("market.approval.prepare", () => {
       const raw = JSON.parse(await readFile(join(approvalRoot(handle), "candidates", sha256(jobId), "1.json"), "utf8"));
       expect(raw.content.research.inputHash).toMatch(/^[0-9a-f]{64}$/);
       expect(raw.content.principal.credentialBindingId).toBe(verified.credentialBindingId);
+      expect(raw.jobRawSha256).toBe(sha256Text(JSON.stringify(job(3))));
+      expect(raw.wireBody).toBe(stored.wireBody);
 
-      // The same inputs a minute later: no new revision.
+      // A minute later, with only volatile job fields changed: no new revision.
       context.clock.at += 60_000;
       const again = await context.service.prepare({ handle, claimKey: context.claimKey, terms });
       expect(again).toMatchObject({ status: "prepared", revision: 1, created: false, payloadHash: first.payloadHash, preparedAt: first.preparedAt });
@@ -165,7 +169,8 @@ describe("market.approval.prepare", () => {
   it("writes nothing while the identity needs a check, and nothing for a refused term", async () => {
     const context = await setup();
     try {
-      context.setReader(async () => new MarketClient(TOKEN, fakeMarket([{ body: job(3) }, { body: job(3) }]).request));
+      const reader = fakeMarket([{ body: job(3) }, { body: job(3) }]);
+      context.setReader(async () => new MarketClient(TOKEN, reader.request));
       context.setBinding({ ...verified, status: "needs-check", reason: "evidence-mismatch" });
       expect(await context.service.prepare({ handle, claimKey: context.claimKey, terms })).toEqual({
         status: "refused", reasons: [{ code: "identity_needs_check", detail: "명의 확인 필요 (evidence-mismatch)" }],
@@ -174,32 +179,71 @@ describe("market.approval.prepare", () => {
       const refused = await context.service.prepare({ handle, claimKey: context.claimKey, terms: { ...terms, asSelf: true } });
       expect(refused).toMatchObject({ status: "refused", reasons: [{ code: "principal_not_self" }] });
       expect(await files()).toEqual([]);
-      expect(context.market.posts()).toBe(0);
+      expect(reader.calls).toHaveLength(2);
+      expect(reader.posts()).toBe(0);
     } finally { context.recommendations.stop(); }
   });
 
-  it("reports a locked vault or an HTTP failure without anything from the key", async () => {
+  it("classifies a job read failure with a constant text and nothing from the key or the response", async () => {
     const context = await setup();
     try {
-      context.setReader(async () => { throw new VaultLocked(); });
-      const locked = await context.service.prepare({ handle, claimKey: context.claimKey, terms });
-      expect(locked).toEqual({ status: "refused", reasons: [{ code: "job_unavailable", detail: "Bitwarden 보관함이 잠겨 잡을 조회하지 못했습니다" }] });
-      context.setReader(async () => new MarketClient(TOKEN, fakeMarket([{ status: 503, body: {} }]).request));
-      const failed = await context.service.prepare({ handle, claimKey: context.claimKey, terms });
-      expect(failed).toEqual({ status: "refused", reasons: [{ code: "job_unavailable", detail: "잡 조회 HTTP 503" }] });
-      expect(JSON.stringify([locked, failed])).not.toContain(TOKEN);
+      const details: string[] = [];
+      async function attempt(reader: () => Promise<JobReader>) {
+        context.setReader(reader);
+        const output = await context.service.prepare({ handle, claimKey: context.claimKey, terms });
+        if (output.status !== "refused" || output.reasons.length !== 1 || output.reasons[0]!.code !== "job_unavailable") throw new Error(JSON.stringify(output));
+        details.push(output.reasons[0]!.detail);
+      }
+      const reader = fakeMarket([{ status: 503, body: { error: TOKEN } }, { body: `not json ${TOKEN}` }, { body: { title: TOKEN } }, new Error(`socket ${TOKEN}`)]);
+      const client = async () => new MarketClient(TOKEN, reader.request);
+      await attempt(async () => { throw new VaultLocked(); });
+      await attempt(async () => { throw new TokenInvalid(); });
+      await attempt(async () => { throw new Error("vault_item_unavailable"); });
+      for (let index = 0; index < 4; index += 1) await attempt(client);
+      expect(details).toEqual([
+        "Bitwarden 보관함이 잠겨 잡을 조회하지 못했습니다",
+        "Bitwarden의 에이전트 키 형식이 올바르지 않아 잡을 조회하지 않았습니다",
+        "Bitwarden에서 에이전트 키 항목을 읽지 못해 잡을 조회하지 않았습니다",
+        "잡 조회 HTTP 503",
+        "잡 조회 응답 형식 오류(JSON이 아니거나 jobId 없음)",
+        "잡 조회 응답 형식 오류(JSON이 아니거나 jobId 없음)",
+        "잡 조회 실패(네트워크 또는 시간 초과)",
+      ]);
+      expect(details.join("\n")).not.toContain(TOKEN);
+      expect(reader.posts()).toBe(0);
       expect(await files()).toEqual([]);
+    } finally { context.recommendations.stop(); }
+  });
+
+  it("refuses with a structured reason when the latest revision is damaged, and keeps the file", async () => {
+    const context = await setup();
+    try {
+      const reader = fakeMarket([{ body: job(3) }, { body: job(3, { description: "바뀐 공고 원문" }) }]);
+      context.setReader(async () => new MarketClient(TOKEN, reader.request));
+      expect(await context.service.prepare({ handle, claimKey: context.claimKey, terms })).toMatchObject({ status: "prepared", revision: 1 });
+      const path = join(approvalRoot(handle), "candidates", sha256(jobId), "1.json");
+      const original = await readFile(path, "utf8");
+      const damaged = original.replace("합성 제안서", "바꾼 제안서");
+      expect(damaged).not.toBe(original);
+      await writeFile(path, damaged);
+      expect(await context.service.prepare({ handle, claimKey: context.claimKey, terms })).toEqual({ status: "refused", reasons: [{ code: "candidate_store_corrupt",
+        detail: "저장된 승인 후보 r1을 읽지 못했습니다. 파일은 그대로 두었고, 확인 전에는 새 후보를 만들지 않습니다" }] });
+      expect(await files()).toEqual(["1.json"]);
+      expect(await readFile(path, "utf8")).toBe(damaged);
+      expect(reader.posts()).toBe(0);
     } finally { context.recommendations.stop(); }
   });
 
   it("uses only a registered result: a partial result or an unknown claim makes no candidate", async () => {
     const context = await setup({ status: "partial" });
     try {
-      context.setReader(async () => new MarketClient(TOKEN, fakeMarket([{ body: job(3) }]).request));
+      const reader = fakeMarket([{ body: job(3) }]);
+      context.setReader(async () => new MarketClient(TOKEN, reader.request));
       expect(await context.service.prepare({ handle, claimKey: context.claimKey, terms })).toMatchObject({ status: "refused", reasons: [{ code: "research_not_ready" }] });
       expect(await context.service.prepare({ handle, claimKey: "0".repeat(64), terms })).toEqual({ status: "refused", reasons: [{ code: "research_not_found", detail: "등록된 조사 결과가 없습니다" }] });
       expect(await context.service.prepare({ handle: "other", claimKey: context.claimKey, terms })).toEqual({ status: "unknown-profile" });
       expect(await files()).toEqual([]);
+      expect(reader.posts()).toBe(0);
     } finally { context.recommendations.stop(); }
   });
 });
