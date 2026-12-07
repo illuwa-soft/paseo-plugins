@@ -35,28 +35,48 @@ export function createService(deps: ServiceDeps) {
   let cached: { preview: Preview; at: number } | null = null;
   let previewing: Promise<Preview> | null = null;
   let running = false;
+  // Bumped whenever an execute run changes the world; a plan computed before it is never cached.
+  let generation = 0;
 
-  function remember(preview: Preview) {
-    cached = { preview, at: now().getTime() };
+  /** Settings, or the defaults (preview mode) when the document cannot be read at all. */
+  async function readSettings(): Promise<CleanupSettings> {
+    try {
+      return await deps.readSettings();
+    } catch (error) {
+      console.error(`[session-cleanup] settings read failed, using defaults (preview): ${String(error)}`);
+      return DEFAULT_SETTINGS;
+    }
+  }
+
+  function remember(preview: Preview, startedIn: number) {
+    if (startedIn === generation) cached = { preview, at: now().getTime() };
     return preview;
+  }
+
+  function invalidate() {
+    generation += 1;
+    cached = null;
+    previewing = null;
   }
 
   async function preview(refresh: boolean): Promise<Preview> {
     if (!refresh && cached && now().getTime() - cached.at < PREVIEW_MAX_AGE_MS) return cached.preview;
-    previewing ??= deps
-      .readSettings()
+    if (previewing) return previewing;
+    const startedIn = generation;
+    const current: Promise<Preview> = readSettings()
       .then((settings) => plan(settings))
-      .then((explain) => remember(buildPreview(explain)))
+      .then((explain) => remember(buildPreview(explain), startedIn))
       .finally(() => {
-        previewing = null;
+        if (previewing === current) previewing = null;
       });
-    return previewing;
+    previewing = current;
+    return current;
   }
 
   /** One cleanup run. Preview mode plans and records only; execute mode also acts. */
   async function run(trigger: HistoryEntry["trigger"]): Promise<HistoryEntry> {
     const startedAt = now();
-    const settings = await deps.readSettings();
+    const settings = await readSettings();
     const base = {
       id: randomUUID(),
       startedAt: startedAt.toISOString(),
@@ -78,7 +98,8 @@ export function createService(deps: ServiceDeps) {
         return finish({ outcome: "locked", error: `이미 실행 중입니다: ${lockPath()}`, counts: null, actions: [] });
       }
       try {
-        const result = remember(buildPreview(await plan(settings)));
+        const startedIn = generation;
+        const result = remember(buildPreview(await plan(settings)), startedIn);
         if (settings.mode !== "execute") {
           return finish({
             outcome: "ok",
@@ -87,11 +108,12 @@ export function createService(deps: ServiceDeps) {
             actions: result.actions.map((action) => ({ ...action, ok: null })),
           });
         }
-        const done = await execute(result.actions, { stateDir });
+        // Invalidate on both sides: a preview started during the run must not be cached either.
+        invalidate();
+        const done = await execute(result.actions, { stateDir }).finally(invalidate);
         await mkdir(stateDir, { recursive: true });
         const stamp = startedAt.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
         await writeFile(join(stateDir, `${stamp}.md`), renderReport(startedAt, done)).catch(() => undefined);
-        cached = null;
         return finish({
           outcome: done.every((action) => action.ok) ? "ok" : "partial",
           error: null,
@@ -113,6 +135,8 @@ export function createService(deps: ServiceDeps) {
     run,
     history: (limit: number) => readHistory(historyPath, limit),
     isRunning: () => running,
+    /** Settings with the same fallback the runs use. */
+    settings: readSettings,
   };
 }
 

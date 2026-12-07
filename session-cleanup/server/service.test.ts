@@ -52,3 +52,53 @@ describe("service.run", () => {
     expect(execute).not.toHaveBeenCalled();
   });
 });
+
+describe("service robustness", () => {
+  it("falls back to preview defaults and still records history when settings cannot be read", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "sc-svc-"));
+    const execute = vi.fn();
+    const service = createService({
+      readSettings: async () => {
+        throw new Error("settings document unreadable");
+      },
+      plan: async () => explain,
+      execute,
+      lock: async () => async () => undefined,
+      historyPath: join(dir, "history.jsonl"),
+      stateDir: join(dir, "state"),
+    });
+    const entry = await service.run("schedule");
+    expect(entry).toMatchObject({ mode: "preview", outcome: "ok" });
+    expect(execute).not.toHaveBeenCalled();
+    expect((await service.history(5)).map((e) => e.id)).toEqual([entry.id]);
+    expect((await service.settings()).mode).toBe("preview");
+  });
+
+  it("does not cache a preview that started before an execute run", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "sc-svc-"));
+    const after: Explain = { ...explain, actions: [], agents: [] };
+    let finishSlow: (value: Explain) => void = () => undefined;
+    let calls = 0;
+    const plan = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) return new Promise<Explain>((resolve) => (finishSlow = resolve));
+      return calls === 2 ? explain : after;
+    });
+    const service = createService({
+      readSettings: async () => ({ ...DEFAULT_SETTINGS, mode: "execute" }),
+      plan,
+      execute: async (actions) => actions.map((a) => ({ ...a, ok: true })),
+      lock: async () => async () => undefined,
+      historyPath: join(dir, "history.jsonl"),
+      stateDir: join(dir, "state"),
+    });
+    const stale = service.preview(true);
+    await service.run("manual");
+    finishSlow(explain);
+    expect((await stale).counts.agentsArchive).toBe(1);
+    // The pre-run plan was not cached: the next cached read plans again and sees the new world.
+    expect((await service.preview(false)).counts.agentsArchive).toBe(0);
+    expect(plan).toHaveBeenCalledTimes(3);
+  });
+});
+

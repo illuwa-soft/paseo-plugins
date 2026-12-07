@@ -119,7 +119,8 @@ export function CleanupScreen({ theme, layout }: PluginScreenProps) {
     },
   });
   const mode = history.data?.mode ?? "preview";
-  const data = refresh.data ?? preview.data;
+  // `refresh` writes into the query cache, so the query alone is always the latest plan.
+  const data = preview.data;
   const selectFilter = (value: Filter) => {
     cachedFilter = value;
     setFilter(value);

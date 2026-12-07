@@ -1,6 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { historyRpc, previewRpc, runNowRpc } from "./shared/contracts";
-import { cleanupSettings } from "./shared/settings";
+import { cleanupSettings, DEFAULT_SETTINGS } from "./shared/settings";
 import { createScheduler } from "./server/scheduler";
 import { createService, settingsOrDefault } from "./server/service";
 
@@ -9,7 +9,8 @@ export default function contribute(server: PluginServerContext) {
   const readSettings = async () => settingsOrDefault(await settings.read());
   const service = createService({ readSettings });
   const scheduler = createScheduler({
-    intervalMinutes: async () => (await readSettings()).intervalMinutes,
+    intervalMinutes: async () => (await service.settings()).intervalMinutes,
+    fallbackMinutes: DEFAULT_SETTINGS.intervalMinutes,
     tick: async () => {
       const entry = await service.run("schedule");
       console.log(
@@ -26,12 +27,12 @@ export default function contribute(server: PluginServerContext) {
       entries: await service.history(limit),
       nextRunAt: next === null ? null : new Date(next).toISOString(),
       running: service.isRunning(),
-      mode: (await readSettings()).mode,
+      mode: (await service.settings()).mode,
     };
   });
 
   const unsubscribe = settings.subscribe(() => {
-    void scheduler.rearm();
+    scheduler.rearm().catch((error) => console.error(`[session-cleanup] re-arm failed: ${String(error)}`));
   });
   void scheduler.rearm().then(() => {
     const next = scheduler.nextRunAt();
