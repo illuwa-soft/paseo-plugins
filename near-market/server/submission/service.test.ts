@@ -32,6 +32,8 @@ import { observedKinds } from "../audit/observations";
 import { retainProfile } from "../audit/retention";
 import { auditService } from "../audit/service";
 import { TombstoneStore } from "../approval/tombstone";
+import { StateStore } from "../state";
+import { SUBMISSION_POLICY } from "../../shared/submission";
 
 let home: string;
 const realFetch = vi.fn(async () => { throw new Error("real network is never used in tests"); });
@@ -112,7 +114,9 @@ const bidOf = (patch: Record<string, unknown> = {}) => ({
  */
 function bidMarket(initial: Record<string, unknown>) {
   const state = {
-    job: initial, bids: [] as Record<string, unknown>[], posts: [] as Reply[], listAfterPost: true, bidsFail: false, onPost: () => {},
+    job: initial, bids: [] as Record<string, unknown>[], posts: [] as Reply[], listAfterPost: true, bidsFail: false,
+    /** Runs on every POST, before it is answered; awaited, so a test can take a lock first. */
+    onPost: (): void | Promise<void> => {},
     /** Runs on every GET, before it is answered: lets a test move the clock or the switch mid-check. */
     onGet: (_url: string) => {},
   };
@@ -122,7 +126,7 @@ function bidMarket(initial: Record<string, unknown>) {
     calls.push({ method: init?.method ?? "GET", url: target, body: init?.body, headers: { ...(init?.headers as Record<string, string>) }, redirect: init?.redirect });
     if (init?.method === "POST") {
       const reply = state.posts.shift() ?? { status: 201, body: bidOf() };
-      state.onPost();
+      await state.onPost();
       if (reply instanceof Error) throw reply;
       if (reply.status === 201 && state.listAfterPost) state.bids.push(reply.body as Record<string, unknown>);
       return new Response(typeof reply.body === "string" ? reply.body : JSON.stringify(reply.body), { status: reply.status });
@@ -557,6 +561,72 @@ describe("market.bid.submit", () => {
       attemptId: consume.attemptId, state: "existing_match", basis: "restart", bidId: "bid-sent", reconcile: { reads: 1, found: "match" },
     } });
     expect(context.market.posts()).toHaveLength(0);
+  });
+
+  /**
+   * Another holder of the ledger lock (the retention cleanup, #79) takes it right before the POST is
+   * answered, so the outcome has to wait for it. `release` ends the hold.
+   */
+  function holdLedgerAtPost(context: Context) {
+    let release!: () => void;
+    const released = new Promise<void>((done) => { release = done; });
+    let held: Promise<unknown> = Promise.resolve();
+    context.market.state.onPost = () => new Promise<void>((taken) => {
+      held = new StateStore(join(approvalRoot(handle), "ledger")).locked(async () => { taken(); await released; });
+    });
+    return { release: async () => { release(); await held; } };
+  }
+
+  it("records a 201 outcome although a cleanup holds the ledger lock when the answer comes back (#87)", async () => {
+    const context = await setup();
+    const input = await approved(context);
+    const hold = holdLedgerAtPost(context);
+    // The hold ends only once the outcome write has started waiting.
+    context.waits.onSleep = () => hold.release();
+    try {
+      expect(await context.service.submit(input)).toMatchObject({ status: "attempt", created: true, attempt: {
+        state: "confirmed_submitted", basis: "response", httpStatus: 201, bidId: "bid-new", locked: false,
+      } });
+    } finally { await hold.release(); }
+    expect((await ledgerKinds()).map((event) => event.kind)).toEqual(["approval", "consume", "outcome"]);
+    expect(context.market.posts()).toHaveLength(1);
+  });
+
+  it("keeps the attempt consumed and locked when its outcome cannot be written in time, and settles it only by re-reading (#87)", async () => {
+    const context = await setup();
+    const input = await approved(context);
+    const hold = holdLedgerAtPost(context);
+    let result: Awaited<ReturnType<typeof context.service.submit>>;
+    try { result = await context.service.submit(input); }
+    finally { await hold.release(); }
+    // Never shown as unsent: the consume event stands and the job stays locked.
+    expect(result).toMatchObject({ status: "attempt", created: true, attempt: { state: "submitting", locked: true, active: false } });
+    // The write was retried, with growing waits, for the whole bounded deadline before it gave up.
+    const waited = context.sleeps.reduce((sum, ms) => sum + ms, 0);
+    expect(waited).toBeGreaterThanOrEqual(SUBMISSION_POLICY.outcomeWrite.deadlineMs);
+    expect(Math.max(...context.sleeps)).toBeLessThanOrEqual(SUBMISSION_POLICY.outcomeWrite.maxRetryMs);
+    expect((await ledgerKinds()).map((event) => event.kind)).toEqual(["approval", "consume"]);
+    // A new approval of the job sends nothing while the attempt is unsettled.
+    expect(await context.restart().submit(input)).toMatchObject({ status: "attempt", created: false, attempt: { state: "submitting", locked: true } });
+
+    // Reading the attempt starts the restart re-read: GETs only, and the bid the POST made settles it.
+    expect(await context.service.attempt({ handle, approvalId: input.approvalId })).toMatchObject({ attempt: { state: "submitting" } });
+    await context.service.drain();
+    expect(await context.service.attempt({ handle, approvalId: input.approvalId })).toMatchObject({ attempt: {
+      state: "existing_match", basis: "restart", bidId: "bid-new",
+    } });
+    expect(context.market.posts()).toHaveLength(1);
+  });
+
+  it("writes an outcome once although its first write landed before failing (#87)", async () => {
+    let failOnce = false;
+    const context = await setup({ failAfterRename: () => { const fail = failOnce; failOnce = false; return fail; } });
+    const input = await approved(context);
+    // The outcome is the next write after the POST: it lands, then the directory sync fails once.
+    context.market.state.onPost = async () => { failOnce = true; };
+    expect(await context.service.submit(input)).toMatchObject({ status: "attempt", attempt: { state: "confirmed_submitted" } });
+    expect((await ledgerKinds()).map((event) => event.kind)).toEqual(["approval", "consume", "outcome"]);
+    expect(context.market.posts()).toHaveLength(1);
   });
 
   it("refuses and writes nothing when the approval expires while the checks run", async () => {

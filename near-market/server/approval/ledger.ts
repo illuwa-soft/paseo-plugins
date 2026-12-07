@@ -160,9 +160,15 @@ export class ApprovalLedger {
   /**
    * Reads the events under the lock and lets `decide` return an event to append, or none. The
    * decision and the append happen under one lock, so two callers cannot both append for the same state.
-   * `decide` may be async; whatever it awaits runs under the lock too.
+   * `decide` may be async; whatever it awaits runs under the lock too. `lockRetries` sets how many
+   * times a busy lock is tried again, 20 ms apart, before EEXIST is thrown; a caller with its own
+   * longer wait passes 0.
    */
-  async transact<T>(decide: (events: LedgerEvent[]) => { event: LedgerEvent | null; value: T } | Promise<{ event: LedgerEvent | null; value: T }>): Promise<T> {
+  async transact<T>(
+    decide: (events: LedgerEvent[]) => { event: LedgerEvent | null; value: T } | Promise<{ event: LedgerEvent | null; value: T }>,
+    options: { lockRetries?: number } = {},
+  ): Promise<T> {
+    const retries = options.lockRetries ?? LOCK_RETRIES;
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     const action = async () => {
       const raw = await this.raw();
@@ -174,7 +180,7 @@ export class ApprovalLedger {
     for (let attempt = 0; ; attempt += 1) {
       try { return await this.lock.locked(action); }
       catch (error) {
-        if (!isCode(error, "EEXIST") || attempt >= LOCK_RETRIES) throw error;
+        if (!isCode(error, "EEXIST") || attempt >= retries) throw error;
         await new Promise((resolve) => setTimeout(resolve, LOCK_RETRY_MS));
       }
     }

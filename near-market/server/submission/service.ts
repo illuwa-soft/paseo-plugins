@@ -59,6 +59,11 @@ const staleText: Record<string, string> = {
   credential_changed: "키·명의 변경", policy_changed: "정책 버전 변경", clock_unknown: "시각 확인 불가",
 };
 
+/** An outcome that could not be written within the outcome-write deadline; the attempt stays `submitting`. */
+export class OutcomeNotRecorded extends Error {
+  constructor(readonly attemptId: string, cause: unknown) { super(`outcome_not_recorded:${attemptId}`, { cause }); }
+}
+
 /** The consume event of an approval event, if one was written. */
 function consumeOf(events: LedgerEvent[], approvalEventId: string): ConsumeEvent | null {
   for (const event of events) if (event.kind === "consume" && event.approvalEventId === approvalEventId) return event;
@@ -132,10 +137,27 @@ export function submissionService(deps: SubmissionDeps) {
     catch { return viewOf([consume], consume); }
   }
 
-  /** Appends an outcome; a failed write leaves the attempt `submitting`, which only ever re-reads. */
+  /**
+   * Appends an outcome (#87). A busy lock or a failed write is retried with the same event, so a
+   * write that landed before failing is not appended twice, for up to the outcome-write deadline.
+   * If it still cannot be written it throws: the attempt stays `submitting`, consumed and locked,
+   * and is only ever settled by re-reading the agent's own bids, never by sending again.
+   */
   async function record(handle: string, outcome: Omit<OutcomeEvent, "schema" | "kind" | "eventId" | "at">): Promise<void> {
     const event: OutcomeEvent = { schema: "bid-attempt-v1", kind: "outcome", eventId: randomUUID(), at: now().toISOString(), ...outcome };
-    await ledgerOf(handle).transact(() => ({ event, value: null })).catch(() => {});
+    const ledger = ledgerOf(handle);
+    const { firstRetryMs, maxRetryMs, deadlineMs } = SUBMISSION_POLICY.outcomeWrite;
+    let waited = 0;
+    for (let delay: number = firstRetryMs; ; delay = Math.min(delay * 2, maxRetryMs)) {
+      try {
+        await ledger.transact((events) => ({ event: events.some((known) => known.eventId === event.eventId) ? null : event, value: null }), { lockRetries: 0 });
+        return;
+      } catch (error) {
+        if (error instanceof LedgerCorrupt || waited >= deadlineMs) throw new OutcomeNotRecorded(outcome.attemptId, error);
+      }
+      await sleep(delay);
+      waited += delay;
+    }
   }
 
   /** One read of the agent's own bids on the job; `unreadable` when the list could not be read whole. */

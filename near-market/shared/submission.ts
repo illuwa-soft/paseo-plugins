@@ -9,6 +9,13 @@ export const SUBMISSION_POLICY = {
   version: "bid-submit-v1",
   /** At most three re-reads, 1, 5 and 15 seconds apart; absence alone never settles a failure. */
   reconcileDelaysMs: [1_000, 5_000, 15_000],
+  /**
+   * An outcome is written after the POST, so it may not be dropped because another writer (the
+   * retention cleanup) holds the ledger lock: it is retried with doubling waits, capped at
+   * `maxRetryMs`, until `deadlineMs` of waiting. That is far longer than one cleanup step holds the
+   * lock and far shorter than the 10 minutes after which a lock is reclaimed as stale.
+   */
+  outcomeWrite: { firstRetryMs: 20, maxRetryMs: 2_000, deadlineMs: 60_000 },
 } as const;
 
 // ---------------------------------------------------------------------------------------------

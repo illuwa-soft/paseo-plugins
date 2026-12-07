@@ -91,6 +91,21 @@ describe("retention cleanup (#79)", () => {
     expect(await list(join(roots.approval(handle), "candidates"))).toEqual([]);
   });
 
+  it("takes the ledger lock for one job at a time and lets other writers in between (#87)", async () => {
+    await candidate("job-a", 1, T0, null);
+    await candidate("job-b", 1, T0, null);
+    const lockOwner = join(roots.approval(handle), "ledger", "state.lock", "owner.json");
+    const holds: string[] = [];
+    const summary = await retain(T0 + 30 * DAY, {
+      afterTrash: async () => { holds.push((JSON.parse(await readFile(lockOwner, "utf8")) as { token: string }).token); },
+    });
+    expect(summary).toMatchObject({ unapprovedRemoved: 2, error: null });
+    // Each job was decided under its own hold of the lock: it was released between them.
+    expect(holds).toHaveLength(2);
+    expect(new Set(holds).size).toBe(2);
+    expect(await exists(lockOwner)).toBe(false);
+  });
+
   it("keeps a candidate whose age cannot be told, and the research it refers to", async () => {
     const claimKey = await claim("job-b", T0);
     await candidate("job-b", 1, null, claimKey);
