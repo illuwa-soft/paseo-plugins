@@ -330,10 +330,9 @@ export function submissionService(deps: SubmissionDeps) {
     if (existing.length > 0) return refuse("duplicate_bid", `이 잡에 이미 내 입찰이 있습니다(${existing.map((row) => row.bidId ?? "bidId 없음").join(", ")})`);
 
     // 5b. The own-bid read may have taken a while: the operator inputs, the rate settings and the
-    // workload are read again, as the last reads before the locks, and checked the same way (PR #80,
-    // S1). They are file and settings reads that no lock below serializes, so they stay out of the
-    // consume decision: an inputs save or a settings write landing after this read and before the
-    // consume write (lock acquisition and one ledger transaction, no market call) is not seen.
+    // workload are read again before the locks and checked the same way (PR #80, S1), so a change
+    // made during the market reads is refused without taking a lock. This is not the last read of
+    // the inputs and settings: the consume decision in step 6 reads them once more (S1-race).
     const late = await deps.inputs(input.handle);
     let lateWorkload: Workload | null = null;
     try { lateWorkload = await profile.workload(); } catch { lateWorkload = null; }
@@ -347,8 +346,8 @@ export function submissionService(deps: SubmissionDeps) {
 
     // 6. Consume the approval and record `submitting`, synced, in the same ledger. Everything above
     // may have taken a while (job GET, every page of own bids), so the clock, the approval expiry,
-    // the job deadlines, the switch, the latest revision, the identity binding and the held key are
-    // read again here, right before. The job's candidate lock is held around the ledger transaction
+    // the job deadlines, the switch, the latest revision, the operator inputs and rate settings, the
+    // identity binding and the held key are read again here, right before. The job's candidate lock is held around the ledger transaction
     // (order: submit lock -> job candidate lock -> ledger lock, see withJobLock), so no revision can
     // be saved between the latest-revision check and the consume write (PR #80, F1).
     const requestOf: ConsumeEvent["request"] = { method: "POST", url: bidUrl(event.jobId), contentType: BID_CONTENT_TYPE, bodySha256: sha256Text(candidate.wireBody) };
@@ -382,13 +381,28 @@ export function submissionService(deps: SubmissionDeps) {
         let current: CandidateRecord | null;
         try { current = await store.latest(event.jobId); }
         catch { return no(refuse("candidate_store_corrupt", "확인하는 동안 승인 후보를 검증하지 못했습니다. 파일은 그대로 두었고 보내지 않았습니다")); }
+        // The operator inputs and the rate settings, read as the last await (PR #80, S1-race). Neither
+        // shares a lock with the consume: an inputs save is a file linked into place by the
+        // recommendation service, and the rate settings are a host settings document the host writes
+        // itself (its change subscription is notified after the write, with no ordering against a
+        // read). So instead of serializing the writers, the inputs revision and the settings hash
+        // (with the Myself commitments) are compared with the research's own, synchronously below,
+        // on this read. Any save or settings write that completed before it is seen and refuses;
+        // one that completes after it is ordered after the consume, like a change made after the POST.
+        let final: CurrentInputs;
+        try { final = await deps.inputs(input.handle); } catch { final = { inputs: null, settings: null }; }
         // No await from here to the returned event: the clock is read once more after the last await
-        // (the switch and latest-revision reads may have taken a while), and that one time decides the
-        // approval expiry, the job deadlines, `evaluate` and the consume's `at`. The binding and the
-        // held key are the poller's current in-memory values at the moment the consume is decided.
+        // (the switch, latest-revision and inputs reads may have taken a while), and that one time
+        // decides the approval expiry, the job deadlines, the capacity, `evaluate` and the consume's
+        // `at`. The binding and the held key are the poller's current in-memory values at the moment
+        // the consume is decided.
         const t = now();
         const lapsed = timeRefusal(t);
         if (lapsed) return no(lapsed);
+        const finalStale = inputsStaleReasons(checked.research.bundle, final);
+        if (finalStale.length > 0) return no(refused(...finalStale));
+        const finalTerms = currentTermsReasons(checked.job, event.jobId, final, lateWorkload, t);
+        if (finalTerms.capacity.length + finalTerms.net.length > 0) return no(refused(...finalTerms.capacity, ...finalTerms.net));
         if (!profile.sameCredential(market)) return no(refuse("credential_changed", "확인하는 동안 명의를 확인한 키가 바뀌어 보내지 않습니다. 명의 재확인 뒤 다시 승인하세요"));
         const fresh = evaluate(event, { latest: current && { revision: current.revision, payloadHash: current.payloadHash }, binding: profile.binding(), now: t });
         if (fresh.state === "stale") return no(refuse("approval_stale", `확인하는 동안 승인이 무효가 되었습니다: ${fresh.staleReasons.map((reason) => staleText[reason] ?? reason).join(", ")}. 다시 준비해 승인하세요`));

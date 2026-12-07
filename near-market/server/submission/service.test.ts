@@ -208,8 +208,11 @@ async function setup(options: { failCommit?: () => boolean; failAfterRename?: ()
     /** The client the identity binding was checked with; replaced to model a key rotation mid-check. */
     held: new MarketClient(TOKEN, market.request),
     /** Runs on every switch read with its count, before it is answered: lets a test move the clock mid-check. */
-    onGate: (_count: number): void => {},
+    onGate: (_count: number): void | Promise<void> => {},
+    /** Runs on every workload read with its count, before it is answered; awaited, so a test can save inputs first. */
+    onWorkload: (_count: number): void | Promise<void> => {},
   };
+  let workloadReads = 0;
   let gateReads = 0;
   const clock = { at: T0 };
   const sleeps: number[] = [];
@@ -229,14 +232,14 @@ async function setup(options: { failCommit?: () => boolean; failAfterRename?: ()
   const services: { drain(): Promise<void> }[] = [];
   made.push({ posts: () => market.posts(), services });
   const make = () => { const service = submissionService({
-    gate: async () => { gateReads += 1; live.onGate(gateReads); return live.gate; },
+    gate: async () => { gateReads += 1; await live.onGate(gateReads); return live.gate; },
     async profile(name) {
       if (name !== handle) return null;
       return {
         binding: () => live.binding,
         market: async () => new MarketClient(live.token, market.request),
         sameCredential: (client) => live.held.sameCredential(client as MarketClient),
-        workload: async () => live.workload,
+        workload: async () => { workloadReads += 1; await live.onWorkload(workloadReads); return live.workload; },
       };
     },
     research: registered, now: () => new Date(clock.at), ledgerHooks: hooks,
@@ -468,6 +471,83 @@ describe("market.bid.submit", () => {
       expect(await context.service.submit(input)).toMatchObject({ status: "refused", reasons: [{ code: "settings_changed" }] });
       expect(context.market.posts()).toHaveLength(0);
       expect((await ledgerKinds()).map((event) => event.kind)).toEqual(["approval"]);
+    });
+
+    describe("a change after the last read before the locks is seen by the consume decision (PR #80, S1-race)", () => {
+      it("refuses a Myself commitment saved during the switch read under the locks", async () => {
+        const context = await setup();
+        const input = await approved(context);
+        let saved = false;
+        // The second switch read is the one under the locks, after step 5b's inputs read.
+        context.live.onGate = async (count) => {
+          if (count !== 2) return;
+          expect(await context.recommendations.saveInputs({ handle, baseRevision: 3, myself: myselfOf(["2", "30"]) })).toMatchObject({ status: "saved" });
+          saved = true;
+        };
+        expect(await context.service.submit(input)).toMatchObject({ status: "refused", reasons: [{ code: "myself_changed" }] });
+        expect(saved).toBe(true);
+        expect(context.market.posts()).toHaveLength(0);
+        expect((await ledgerKinds()).map((event) => event.kind)).toEqual(["approval"]);
+      });
+
+      it("refuses inputs that break the capacity, saved during the latest-revision read under the locks", async () => {
+        const context = await setup();
+        const input = await approved(context);
+        let armed = false;
+        let saved = false;
+        context.live.onGate = (count) => { if (count === 2) armed = true; };
+        const latest = CandidateStore.prototype.latest;
+        const spy = vi.spyOn(CandidateStore.prototype, "latest").mockImplementation(async function (this: CandidateStore, id: string) {
+          const record = await latest.call(this, id);
+          if (armed && !saved) {
+            // 2 (Myself) + 1 (job-old) + 39 (this job) hours of 40.
+            await context.recommendations.saveInputs({ handle, baseRevision: 3, job: { jobId, inputs: jobInputsEdit.parse({ amount: "30", amountSource: "proposed",
+              costs: costsOf("39"), judgments: [schedulePass] }) } });
+            saved = true;
+          }
+          return record;
+        });
+        try {
+          expect(await context.service.submit(input)).toMatchObject({ status: "refused", reasons: [{ code: "inputs_changed", detail: expect.stringContaining("r4") }] });
+        } finally { spy.mockRestore(); }
+        expect(saved).toBe(true);
+        expect(context.market.posts()).toHaveLength(0);
+        expect((await ledgerKinds()).map((event) => event.kind)).toEqual(["approval"]);
+      });
+
+      it("refuses rate settings changed after step 5b's read, before the locks are taken", async () => {
+        const context = await setup();
+        const input = await approved(context);
+        const before = context.rates.values;
+        // The second workload read is step 5b's, right after its inputs read and before the locks.
+        context.live.onWorkload = (count) => { if (count === 2) context.rates.values = { ...before, availableHours: "0" }; };
+        expect(await context.service.submit(input)).toMatchObject({ status: "refused", reasons: [{ code: "settings_changed" }] });
+        expect(context.rates.values.availableHours).toBe("0");
+        expect(context.market.posts()).toHaveLength(0);
+        expect((await ledgerKinds()).map((event) => event.kind)).toEqual(["approval"]);
+      });
+
+      it("refuses rate settings changed during the switch read under the locks", async () => {
+        const context = await setup();
+        const input = await approved(context);
+        const before = context.rates.values;
+        context.live.onGate = (count) => { if (count === 2) context.rates.values = { ...before, hourlyRate: "40" }; };
+        expect(await context.service.submit(input)).toMatchObject({ status: "refused", reasons: [{ code: "settings_changed" }] });
+        expect(context.market.posts()).toHaveLength(0);
+        expect((await ledgerKinds()).map((event) => event.kind)).toEqual(["approval"]);
+      });
+
+      it("still submits once when the reads under the locks leave the inputs and settings as they were", async () => {
+        const context = await setup();
+        const input = await approved(context);
+        let reads = 0;
+        context.live.onGate = (count) => { if (count === 2) reads += 1; };
+        context.live.onWorkload = (count) => { if (count === 2) reads += 1; };
+        expect(await context.service.submit(input)).toMatchObject({ status: "attempt", created: true });
+        expect(reads).toBe(2);
+        expect(context.market.posts()).toHaveLength(1);
+        expect((await ledgerKinds()).map((event) => event.kind)).toEqual(["approval", "consume", "outcome"]);
+      });
     });
   });
 
