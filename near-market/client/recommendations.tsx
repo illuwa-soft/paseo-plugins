@@ -5,8 +5,10 @@ import { useQuery } from "@tanstack/react-query";
 import type { OperatorInputsDocument } from "../shared/economics";
 import { readRecommendations, type Candidate } from "../shared/recommendation";
 import { JobInputsEditor, MyselfEditor } from "./inputs-editor";
-import { ResearchAction, ResearchBudgetEditor } from "./research";
+import { readResearchStatus, type ResearchStatusEntry } from "../shared/research-status";
+import { ResearchAction, ResearchBudgetEditor, ResearchPanel, ResearchStatusDetail } from "./research";
 import { canResearch } from "./research-view";
+import { entryForJob, stateBadge } from "./research-status-view";
 import {
   budgetText, competitionLabel, EMPTY_RUN_NOTE, errorLabel, evidenceLine, gateLabel, headline, moneyLines, outcomeLabel, OVERLAP_NOTE, rankText,
   RECOMMENDATION_NOTE, runLines, sections, sourceLabel,
@@ -18,9 +20,9 @@ function Muted({ colors, children }: { colors: Colors; children: string }) {
   return <Text style={{ fontSize: 12, lineHeight: 18, color: colors.foregroundMuted }}>{children}</Text>;
 }
 
-interface InputsContext { handle: string; inputs: OperatorInputsDocument | null; onSaved: () => void; openAgent?: ((agentId: string) => void) | undefined }
+interface InputsContext { handle: string; inputs: OperatorInputsDocument | null; onSaved: () => void; openAgent?: ((agentId: string) => void) | undefined; onResearch: () => void }
 
-function CandidateRow({ row, colors, expanded, onToggle, editing }: { row: Candidate; colors: Colors; expanded: boolean; onToggle: () => void; editing: InputsContext }) {
+function CandidateRow({ row, colors, expanded, onToggle, editing, research }: { row: Candidate; colors: Colors; expanded: boolean; onToggle: () => void; editing: InputsContext; research: ResearchStatusEntry | null }) {
   const outcome = outcomeLabel(row.outcome);
   const rank = rankText(row);
   const revision = editing.inputs?.revision ?? 0;
@@ -31,6 +33,7 @@ function CandidateRow({ row, colors, expanded, onToggle, editing }: { row: Candi
         <Text style={{ color: colors[outcome.color], backgroundColor: colors.surface0, borderRadius: 4, paddingHorizontal: 4, fontSize: 11 }}>{outcome.label}</Text>
         {rank && <Text style={{ color: colors.foreground, backgroundColor: colors.surface0, borderRadius: 4, paddingHorizontal: 4, fontSize: 11 }}>{rank}</Text>}
         {row.overlappingRangeWarning && <Text style={{ color: colors.statusWarning, fontSize: 11 }}>확실한 우열 아님</Text>}
+        {research && <Text numberOfLines={1} style={{ color: colors[stateBadge(research).color], backgroundColor: colors.surface0, borderRadius: 4, paddingHorizontal: 4, fontSize: 11, flexShrink: 1 }}>{`조사 ${stateBadge(research).label}`}</Text>}
       </View>
       <Text numberOfLines={expanded ? undefined : 1} style={{ fontSize: 12, lineHeight: 20, color: colors.foregroundMuted }}>{budgetText(row)} · {headline(row)}</Text>
     </Pressable>
@@ -50,7 +53,8 @@ function CandidateRow({ row, colors, expanded, onToggle, editing }: { row: Candi
       {row.overlappingRangeWarning && <Text style={{ fontSize: 12, lineHeight: 18, color: colors.statusWarning }}>{OVERLAP_NOTE}</Text>}
       {row.tieNote && <Muted colors={colors}>{`순위 근거: ${row.tieNote}`}</Muted>}
       {row.capacityScenario && <Muted colors={colors}>{row.capacityScenario}</Muted>}
-      {canResearch(row.outcome) && <ResearchAction handle={editing.handle} jobId={row.jobId} colors={colors} openAgent={editing.openAgent} />}
+      {canResearch(row.outcome) && <ResearchAction handle={editing.handle} jobId={row.jobId} colors={colors} openAgent={editing.openAgent} onChanged={editing.onResearch} />}
+      {research && <ResearchStatusDetail handle={editing.handle} entry={research} colors={colors} openAgent={editing.openAgent} onChanged={editing.onResearch} />}
       <JobInputsEditor key={`${row.jobId}:${revision}`} handle={editing.handle} jobId={row.jobId} revision={revision}
         stored={editing.inputs?.jobs[row.jobId]} colors={colors} onSaved={editing.onSaved} />
     </View>}
@@ -68,7 +72,11 @@ export function Recommendations({ handle, hostId, colors, openAgent }: { handle:
   const [myselfOpen, setMyselfOpen] = useState(false);
   const profile = data?.profiles.find((entry) => entry.handle === handle);
   const refreshing = profile?.refreshing ?? false;
-  const editing: InputsContext = { handle, inputs: profile?.inputs ?? null, onSaved: () => { void refetch(); }, openAgent };
+  // The research status read registers returned results but never starts or resumes research, and calls no market.
+  const readResearch = useRpc(readResearchStatus);
+  const research = useQuery({ queryKey: ["near-market", "research-status", hostId, handle], queryFn: () => readResearch({ handle }),
+    refetchInterval: 15_000, networkMode: "always", retry: false });
+  const editing: InputsContext = { handle, inputs: profile?.inputs ?? null, onSaved: () => { void refetch(); }, openAgent, onResearch: () => { void research.refetch(); } };
 
   async function collect() {
     setMessage(null);
@@ -102,6 +110,8 @@ export function Recommendations({ handle, hostId, colors, openAgent }: { handle:
       {myselfOpen && <MyselfEditor key={profile.inputs?.revision ?? 0} handle={handle} revision={profile.inputs?.revision ?? 0}
         stored={profile.inputs?.myself} colors={colors} onSaved={editing.onSaved} />}
       <ResearchBudgetEditor handle={handle} hostId={hostId} colors={colors} />
+      {research.isError && <Text accessibilityRole="alert" style={{ fontSize: 12, color: colors.statusWarning }}>조사 현황을 불러오지 못했습니다.</Text>}
+      <ResearchPanel handle={handle} output={research.data} colors={colors} openAgent={openAgent} onChanged={editing.onResearch} />
     </View>}
     {profile?.evaluation && sections(profile.evaluation).map((section) => {
       const open = opened.includes(section.key);
@@ -111,7 +121,7 @@ export function Recommendations({ handle, hostId, colors, openAgent }: { handle:
         </Pressable>
         {open && section.rows.length === 0 && <Muted colors={colors}>해당 후보가 없습니다.</Muted>}
         {open && section.rows.map((row) => <CandidateRow key={row.jobId} row={row} colors={colors} expanded={expanded === row.jobId}
-          onToggle={() => setExpanded(expanded === row.jobId ? null : row.jobId)} editing={editing} />)}
+          onToggle={() => setExpanded(expanded === row.jobId ? null : row.jobId)} editing={editing} research={entryForJob(research.data, row.jobId)} />)}
       </View>;
     })}
   </View>;

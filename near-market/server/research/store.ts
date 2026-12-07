@@ -1,9 +1,10 @@
-import { link, mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { link, mkdir, open, readdir, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { nonNegativeDecimal } from "../../shared/economics";
 import { claimStates, type ResearchBudget, type ResearchCost } from "../../shared/research";
+import { rejectionCodes, researchResult, stateReasons, CHECKPOINT_FILE, RESULT_FILE, type ResearchResult } from "../../shared/research-status";
 import { workerRoot } from "../poller";
 import { canonical, sha256 } from "../recommend/canonical";
 import type { ClaimKeyParts, StoredBundle } from "./bundle";
@@ -59,6 +60,29 @@ export class BundleStore {
 }
 
 const cost = z.object({ capUSDC: z.string(), incurredUSDC: z.string(), reservedUSDC: z.string(), remainingUSDC: z.string() });
+
+/** An attempt a resume superseded, with the cost and wall-clock time it counts against the claim's limits. */
+const pastAttempt = z.object({
+  attemptId: z.string(),
+  number: z.number().int().min(1),
+  state: z.enum(["interrupted", "failed"]),
+  reason: z.enum(stateReasons).nullable(),
+  agentId: z.string().nullable(),
+  startedAt: z.string(),
+  endedAt: z.string(),
+  reservedUSDC: z.string(),
+  incurredUSDC: z.string(),
+  /** True when the cost was not metered and the attempt's whole reservation is counted instead. */
+  estimated: z.boolean(),
+  minutesUsed: z.number().int().min(0),
+});
+export type PastAttempt = z.infer<typeof pastAttempt>;
+
+/** The id of a claim's n-th attempt: deterministic, so a claim written before attempts existed names its first one. */
+export function attemptIdOf(claimKey: string, number: number): string {
+  return sha256(`${claimKey}:attempt:${number}`).slice(0, 32);
+}
+
 const claimSchema = z.object({
   schema: z.literal("near-market.research-claim.v1"),
   claimKey: z.string(),
@@ -71,8 +95,17 @@ const claimSchema = z.object({
   updatedAt: z.string(),
   /** A short failure code from the executor's start; never its message, which could carry anything. */
   error: z.string().nullable(),
-});
-export type Claim = z.infer<typeof claimSchema>;
+  // The current attempt (#75). A claim written before attempts existed reads as its first attempt.
+  attemptNumber: z.number().int().min(1).default(1),
+  attemptId: z.string().nullable().default(null),
+  attemptStartedAt: z.string().nullable().default(null),
+  previous: z.array(pastAttempt).default([]),
+}).transform((claim) => ({
+  ...claim,
+  attemptId: claim.attemptId ?? attemptIdOf(claim.claimKey, claim.attemptNumber),
+  attemptStartedAt: claim.attemptStartedAt ?? claim.createdAt,
+}));
+export type Claim = z.output<typeof claimSchema>;
 
 /**
  * Active research claims, one file per dedupe key. Creating one links a staged file to the key's
@@ -92,7 +125,8 @@ export class ClaimStore {
   /** Takes the claim for a key, or returns the claim that already holds it. */
   async acquire(claimKey: string, key: ClaimKeyParts, bundleHash: string, claimCost: ResearchCost): Promise<{ won: true; claim: Claim } | { won: false; claim: Claim }> {
     const at = this.now().toISOString();
-    const claim: Claim = { schema: "near-market.research-claim.v1", claimKey, key, bundleHash, state: "starting", agentId: null, cost: claimCost, createdAt: at, updatedAt: at, error: null };
+    const claim: Claim = { schema: "near-market.research-claim.v1", claimKey, key, bundleHash, state: "starting", agentId: null, cost: claimCost, createdAt: at, updatedAt: at, error: null,
+      attemptNumber: 1, attemptId: attemptIdOf(claimKey, 1), attemptStartedAt: at, previous: [] };
     const won = await staged(this.directory, JSON.stringify(claim), async (temporary) => {
       try { await link(temporary, this.path(claimKey)); return true; }
       catch (error) { if (isCode(error, "EEXIST")) return false; throw error; }
@@ -103,10 +137,31 @@ export class ClaimStore {
     return { won: false, claim: existing };
   }
 
-  async update(claim: Claim, patch: Partial<Pick<Claim, "state" | "agentId" | "cost" | "error">>): Promise<Claim> {
+  async update(claim: Claim, patch: Partial<Pick<Claim, "state" | "agentId" | "cost" | "error" | "attemptNumber" | "attemptId" | "attemptStartedAt" | "previous">>): Promise<Claim> {
     const next = claimSchema.parse({ ...claim, ...patch, updatedAt: this.now().toISOString() });
     await staged(this.directory, JSON.stringify(next), (temporary) => rename(temporary, this.path(claim.claimKey)));
     return next;
+  }
+
+  /** Every claim of the profile; a damaged file is skipped rather than failing the whole read. */
+  async list(): Promise<Claim[]> {
+    let names: string[];
+    try { names = await readdir(this.directory); }
+    catch (error) { if (isCode(error, "ENOENT")) return []; throw error; }
+    const claims = await Promise.all(names.filter((name) => /^[0-9a-f]{64}\.json$/.test(name)).map((name) => this.read(name.slice(0, -5)).catch(() => null)));
+    return claims.filter((claim): claim is Claim => claim !== null);
+  }
+
+  /**
+   * Takes the right to start attempt `number` of a claim. Like `acquire`, a link either creates the
+   * marker or fails with EEXIST, so of any number of concurrent resumes exactly one starts the attempt.
+   */
+  async takeAttempt(claimKey: string, number: number): Promise<boolean> {
+    const marker = { claimKey, attemptNumber: number, at: this.now().toISOString() };
+    return staged(this.directory, JSON.stringify(marker), async (temporary) => {
+      try { await link(temporary, join(this.directory, `${claimKey}.attempt-${number}.lock`)); return true; }
+      catch (error) { if (isCode(error, "EEXIST")) return false; throw error; }
+    });
   }
 }
 
@@ -130,5 +185,54 @@ export class BudgetStore {
     const budget: ResearchBudget = { remainingPreAwardBudget, updatedAt: this.now().toISOString() };
     await staged(this.root, JSON.stringify(budget), (temporary) => rename(temporary, this.path));
     return budget;
+  }
+}
+
+const registeredSchema = z.object({ registeredAt: z.string(), result: researchResult });
+export type Registered = z.infer<typeof registeredSchema>;
+const rejectionSchema = z.object({ code: z.enum(rejectionCodes), detail: z.string(), at: z.string(), file: z.enum([RESULT_FILE, CHECKPOINT_FILE]) });
+export type Rejection = z.infer<typeof rejectionSchema>;
+
+/**
+ * Registered results and the last refusal, per claim attempt. A registered result is a server copy
+ * written once by link, so what the executor later writes to its return location never changes it.
+ */
+export class ResultStore {
+  constructor(readonly root: string, private readonly now: () => Date = () => new Date()) {}
+  private path(kind: "registered", claimKey: string, attemptId: string) { return join(this.root, kind, claimKey, `${attemptId}.json`); }
+  private rejectionPath(claimKey: string, attemptId: string, file: Rejection["file"]) { return join(this.root, "rejections", claimKey, `${attemptId}.${file}`); }
+
+  async registered(claimKey: string, attemptId: string): Promise<Registered | null> {
+    try { return registeredSchema.parse(JSON.parse(await readFile(this.path("registered", claimKey, attemptId), "utf8"))); }
+    catch (error) { if (isCode(error, "ENOENT")) return null; throw error; }
+  }
+
+  /** Registers a verified result; when another request registered it first, that copy stands. */
+  async register(claimKey: string, attemptId: string, result: ResearchResult): Promise<Registered> {
+    const record: Registered = { registeredAt: this.now().toISOString(), result };
+    const target = this.path("registered", claimKey, attemptId);
+    const won = await staged(join(this.root, "registered", claimKey), JSON.stringify(record), async (temporary) => {
+      try { await link(temporary, target); return true; }
+      catch (error) { if (isCode(error, "EEXIST")) return false; throw error; }
+    });
+    if (won) return record;
+    const stored = await this.registered(claimKey, attemptId);
+    if (!stored) throw new Error("registration_vanished");
+    return stored;
+  }
+
+  /** The last refusal of one returned file of an attempt; a missing or damaged record reads as none. */
+  async rejection(claimKey: string, attemptId: string, file: Rejection["file"]): Promise<Rejection | null> {
+    try { return rejectionSchema.parse(JSON.parse(await readFile(this.rejectionPath(claimKey, attemptId, file), "utf8"))); }
+    catch { return null; }
+  }
+
+  /** Records why a returned file was refused; an unchanged reason keeps its first time and writes nothing. */
+  async reject(claimKey: string, attemptId: string, refusal: Omit<Rejection, "at">): Promise<Rejection> {
+    const current = await this.rejection(claimKey, attemptId, refusal.file);
+    if (current && current.code === refusal.code && current.detail === refusal.detail && current.file === refusal.file) return current;
+    const record: Rejection = { ...refusal, at: this.now().toISOString() };
+    await staged(join(this.root, "rejections", claimKey), JSON.stringify(record), (temporary) => rename(temporary, this.rejectionPath(claimKey, attemptId, refusal.file)));
+    return record;
   }
 }

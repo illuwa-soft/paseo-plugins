@@ -60,7 +60,10 @@ export function researchView(result: ResearchStartResult): ResearchView {
       const states = {
         starting: { title: "같은 입력의 조사가 시작 중입니다", color: "statusWarning" },
         running: { title: "같은 입력의 조사가 이미 진행 중입니다", color: "statusSuccess" },
+        checkpoint: { title: "같은 입력의 조사가 진행 중입니다: 60분 중간 판단 기록됨", color: "statusSuccess" },
+        interrupted: { title: "같은 입력의 조사가 중단됐습니다: 자동으로 다시 시작하지 않습니다", color: "statusWarning" },
         failed: { title: "같은 입력의 조사 시작이 실패했습니다: 자동으로 다시 시작하지 않습니다", color: "statusDanger" },
+        result: { title: "같은 입력의 조사 결과가 등록돼 있습니다", color: "statusSuccess" },
       } as const;
       return { ...states[result.state], agentId: result.agentId, lines: [costLine(result.cost), `bundle ${result.bundleHash.slice(0, 12)}`] };
     }

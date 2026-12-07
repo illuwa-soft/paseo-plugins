@@ -57,8 +57,18 @@ const cost = z.object({
 });
 export type ResearchCost = z.infer<typeof cost>;
 
-export const claimStates = ["starting", "running", "failed"] as const;
+/** The states a stored claim attempt can hold; `interrupted` is written only when a resume supersedes the attempt. */
+export const claimStates = ["starting", "running", "interrupted", "failed"] as const;
 export type ClaimState = typeof claimStates[number];
+
+/**
+ * The research states shown to a person (#75). `checkpoint` is a running attempt that reported its
+ * midpoint; `interrupted` is an attempt that cannot still be running (its start was cut off, or it
+ * passed the hard stop without a result); `result` holds a registered research-result-v1. Nothing
+ * leaves `interrupted` or `failed` except an explicit resume.
+ */
+export const researchStates = ["starting", "running", "checkpoint", "interrupted", "failed", "result"] as const;
+export type ResearchState = typeof researchStates[number];
 
 const startResult = z.discriminatedUnion("status", [
   z.object({ status: z.literal("unknown-profile") }),
@@ -66,7 +76,7 @@ const startResult = z.discriminatedUnion("status", [
   z.object({ status: z.literal("blocked_capability"), missing: z.array(z.enum(SAFEGUARDS)), bundleHash: z.string(), claimKey: z.string(), cost }),
   z.object({ status: z.literal("started"), agentId: z.string(), bundleHash: z.string(), claimKey: z.string(), cost }),
   // A claim for the same key already exists; the request starts nothing and adds no cost.
-  z.object({ status: z.literal("existing"), state: z.enum(claimStates), agentId: z.string().nullable(), bundleHash: z.string(), claimKey: z.string(), cost }),
+  z.object({ status: z.literal("existing"), state: z.enum(researchStates), agentId: z.string().nullable(), bundleHash: z.string(), claimKey: z.string(), cost }),
 ]);
 export type ResearchStartResult = z.infer<typeof startResult>;
 

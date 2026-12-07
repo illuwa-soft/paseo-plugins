@@ -11,6 +11,7 @@ import { economicsSettings, saveInputs } from "./shared/economics";
 import { workloadOf } from "./server/recommend/workload";
 import { readResearchBudget, saveResearchBudget, startResearch } from "./shared/research";
 import { researchService } from "./server/research/service";
+import { readResearchStatus, resumeResearch } from "./shared/research-status";
 import { recommendationRoot } from "./server/recommend/store";
 
 export default function contribute(server: PluginServerContext) {
@@ -74,6 +75,8 @@ export default function contribute(server: PluginServerContext) {
     },
   });
   server.handle(startResearch, (input, { paseo }) => research.start(input, paseo));
+  server.handle(readResearchStatus, (input) => research.status(input));
+  server.handle(resumeResearch, (input, { paseo }) => research.resume(input, paseo));
   server.handle(readResearchBudget, ({ handle }) => research.readBudget(handle));
   server.handle(saveResearchBudget, ({ handle, remainingPreAwardBudget }) => research.saveBudget(handle, remainingPreAwardBudget));
   return async () => {

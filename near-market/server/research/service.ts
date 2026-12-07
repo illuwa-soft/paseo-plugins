@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { compareDecimal, subtractDecimal } from "../../shared/decimal";
 import type { ProfileRecommendations } from "../../shared/recommendation";
 import {
-  missingSafeguards, researchCostCap, researchScope, type InputBlockCode, type ResearchBudget, type ResearchCost, type ResearchScope, type ResearchStartResult,
+  missingSafeguards, RESEARCH_POLICY, researchCostCap, researchScope, type InputBlockCode, type ResearchBudget, type ResearchCost, type ResearchScope, type ResearchStartResult,
 } from "../../shared/research";
 import type { Host } from "../agent";
 import { canonical } from "../recommend/canonical";
@@ -12,9 +12,12 @@ import { RunStore } from "../recommend/store";
 import { buildBundle, dedupeOf, findJob } from "./bundle";
 import { unsupportedExecutor, type ExecutorFactory } from "./executor";
 import { containsSecret, CRITERIA_SNAPSHOT_FILE, readCriteriaSnapshot } from "./snapshot";
-import { BudgetStore, BundleStore, ClaimStore, researchRelative, researchRoot, type Claim } from "./store";
+import { attemptIdOf, BudgetStore, BundleStore, ClaimStore, researchRelative, researchRoot, ResultStore, type Claim } from "./store";
+import { CHECKPOINT_FILE, RESULT_FILE, RESULT_POLICY, type ResearchResumeResult, type ResearchStatusEntry, type ResearchStatusOutput } from "../../shared/research-status";
+import { verifyCheckpoint, verifyResult } from "./result";
+import { minutesUsed, statusOf, supersede } from "./state";
 
-export const RESULT_FILE = "research-result-v1.json";
+export { RESULT_FILE };
 
 export interface ResearchDeps {
   /** The recommendation side's read: the profile's latest run meta, its evaluation and the operator inputs. */
@@ -37,8 +40,9 @@ const ZERO = "0";
 const costOf = (capUSDC: string, incurredUSDC: string, reservedUSDC: string): ResearchCost =>
   ({ capUSDC, incurredUSDC, reservedUSDC, remainingUSDC: subtractDecimal(subtractDecimal(capUSDC, incurredUSDC), reservedUSDC) });
 
-function existing(claim: Claim): ResearchStartResult {
-  return { status: "existing", state: claim.state, agentId: claim.agentId, bundleHash: claim.bundleHash, claimKey: claim.claimKey, cost: claim.cost };
+function existing(entry: ResearchStatusEntry): ResearchStartResult {
+  const { capUSDC, incurredUSDC, reservedUSDC, remainingUSDC } = entry.cost;
+  return { status: "existing", state: entry.state, agentId: entry.agentId, bundleHash: entry.bundleHash, claimKey: entry.claimKey, cost: { capUSDC, incurredUSDC, reservedUSDC, remainingUSDC } };
 }
 
 /**
@@ -50,6 +54,58 @@ export function researchService(deps: ResearchDeps) {
   const relative = deps.relative ?? researchRelative;
   const now = deps.now ?? (() => new Date());
   const executorOf = deps.executor ?? unsupportedExecutor;
+  // Claims this process is inside the executor's start for. A stored `starting` claim missing here was cut
+  // off by a crash or restart: it reads as interrupted and is never started again without a resume.
+  const inFlight = new Map<string, number>();
+  const flightKey = (handle: string, claimKey: string) => `${root(handle)}\u0000${claimKey}`;
+  async function flying<T>(handle: string, claimKey: string, run: () => Promise<T>): Promise<T> {
+    const key = flightKey(handle, claimKey);
+    inFlight.set(key, (inFlight.get(key) ?? 0) + 1);
+    try { return await run(); }
+    finally {
+      const left = (inFlight.get(key) ?? 1) - 1;
+      if (left > 0) inFlight.set(key, left); else inFlight.delete(key);
+    }
+  }
+
+  /**
+   * Re-reads what the current attempt returned and builds its status. A result that passes every
+   * check is registered once; a refused file leaves its reason. Nothing here starts an executor or
+   * calls the market, so a poll or a restart can never restart research.
+   */
+  async function observe(handle: string, claim: Claim): Promise<ResearchStatusEntry> {
+    const directory = root(handle);
+    const results = new ResultStore(directory, now);
+    const expected = { requestId: claim.claimKey, attemptId: claim.attemptId, inputHash: claim.bundleHash };
+    const returned = join(directory, "results", claim.claimKey);
+    let registered = await results.registered(claim.claimKey, claim.attemptId);
+    let checkpoint = null;
+    let rejection = null;
+    if (!registered) {
+      const verified = await verifyResult(join(returned, RESULT_FILE), expected);
+      if (verified.ok) registered = await results.register(claim.claimKey, claim.attemptId, verified.value);
+      else if (verified.code !== "absent") rejection = await results.reject(claim.claimKey, claim.attemptId, { code: verified.code, detail: verified.detail, file: RESULT_FILE });
+    }
+    if (!registered) {
+      const verified = await verifyCheckpoint(join(returned, CHECKPOINT_FILE), expected);
+      if (verified.ok) checkpoint = verified.value;
+      else if (verified.code !== "absent") rejection ??= await results.reject(claim.claimKey, claim.attemptId, { code: verified.code, detail: verified.detail, file: CHECKPOINT_FILE });
+    }
+    return statusOf({ claim, registered, checkpoint, rejection, inFlight: inFlight.has(flightKey(handle, claim.claimKey)), now: now() });
+  }
+
+  /** Runs the executor's start for the claim's current attempt; a failure is recorded and never retried. */
+  async function launch(handle: string, claim: Claim, bundle: Parameters<ReturnType<ExecutorFactory>["start"]>[0], executor: ReturnType<ExecutorFactory>): Promise<Claim> {
+    const claims = new ClaimStore(root(handle), now);
+    let agentId: string;
+    try {
+      ({ agentId } = await executor.start(bundle, { claimKey: claim.claimKey, attemptId: claim.attemptId, returnPath: join(root(handle), "results", claim.claimKey, RESULT_FILE) }));
+    } catch {
+      // A failed start is not restarted automatically; the claim keeps the key until an explicit resume.
+      return claims.update(claim, { state: "failed", error: "start_failed" });
+    }
+    return claims.update(claim, { state: "running", agentId });
+  }
 
   async function start(input: { handle: string; jobId: string; scope?: ResearchScope | undefined }, host: Host): Promise<ResearchStartResult> {
     const profile = await deps.recommendations(input.handle);
@@ -67,7 +123,7 @@ export function researchService(deps: ResearchDeps) {
     // or the rate neither block it nor write another bundle.
     if (criteria.ok && found) {
       const held = await claims.read(dedupeOf(found.job, criteria.criteriaHash, scope).claimKey);
-      if (held) return existing(held);
+      if (held) return existing(await observe(input.handle, held));
     }
 
     if (!criteria.ok) {
@@ -113,23 +169,77 @@ export function researchService(deps: ResearchDeps) {
     const missing = missingSafeguards(await executor.capabilities().catch(() => null));
     if (missing.length > 0) return { status: "blocked_capability", missing, bundleHash: bundle.bundleHash, claimKey, cost: costOf(capUSDC, ZERO, ZERO) };
 
-    // The whole cap is reserved before the executor starts, so the run can never spend past it.
-    const acquired = await claims.acquire(claimKey, { jobId: bundle.dedupe.jobId, snapshotHash: bundle.dedupe.snapshotHash,
-      criteriaHash: bundle.dedupe.criteriaHash, scopeHash: bundle.dedupe.scopeHash }, bundle.bundleHash, costOf(capUSDC, ZERO, capUSDC));
-    if (!acquired.won) return existing(acquired.claim);
-    let agentId: string;
-    try {
-      ({ agentId } = await executor.start(bundle, { claimKey, returnPath: join(directory, "results", claimKey, RESULT_FILE) }));
-    } catch {
-      // A failed start is not restarted automatically; the claim keeps the key until a later resume decides.
-      return existing(await claims.update(acquired.claim, { state: "failed", error: "start_failed" }));
-    }
-    const running = await claims.update(acquired.claim, { state: "running", agentId });
-    return { status: "started", agentId, bundleHash: bundle.bundleHash, claimKey, cost: running.cost };
+    // The whole cap is reserved before the executor starts, so the run can never spend past it. The flight
+    // is marked before the claim exists, so no status read sees this start as cut off.
+    return flying(input.handle, claimKey, async () => {
+      const acquired = await claims.acquire(claimKey, { jobId: bundle.dedupe.jobId, snapshotHash: bundle.dedupe.snapshotHash,
+        criteriaHash: bundle.dedupe.criteriaHash, scopeHash: bundle.dedupe.scopeHash }, bundle.bundleHash, costOf(capUSDC, ZERO, capUSDC));
+      if (!acquired.won) return existing(await observe(input.handle, acquired.claim));
+      const launched = await launch(input.handle, acquired.claim, bundle, executor);
+      if (launched.state !== "running" || launched.agentId === null) return existing(await observe(input.handle, launched));
+      return { status: "started", agentId: launched.agentId, bundleHash: bundle.bundleHash, claimKey, cost: launched.cost };
+    });
+  }
+
+  async function status(input: { handle: string; jobId?: string | undefined }): Promise<ResearchStatusOutput> {
+    if (!await deps.recommendations(input.handle)) return { status: "unknown-profile" };
+    const claims = (await new ClaimStore(root(input.handle), now).list())
+      .filter((claim) => input.jobId === undefined || claim.key.jobId === input.jobId)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.claimKey.localeCompare(b.claimKey));
+    const entries: ResearchStatusEntry[] = [];
+    for (const claim of claims) entries.push(await observe(input.handle, claim));
+    return {
+      status: "ok",
+      policy: { wallClockMinutes: RESEARCH_POLICY.wallClockMinutes, checkpointMinutes: RESEARCH_POLICY.checkpointMinutes, extendable: false, maxResultBytes: RESULT_POLICY.maxBytes },
+      entries,
+    };
+  }
+
+  /**
+   * The explicit resume of an interrupted or failed attempt (#75). It first re-reads what the attempt
+   * left: a valid result is registered instead. Otherwise the attempt is kept with the cost and time
+   * it counts, and a new attempt with a new attemptId starts with only what the limits have left.
+   */
+  async function resume(input: { handle: string; claimKey: string }, host: Host): Promise<ResearchResumeResult> {
+    if (!await deps.recommendations(input.handle)) return { status: "unknown-profile" };
+    const directory = root(input.handle);
+    const claims = new ClaimStore(directory, now);
+    const claim = await claims.read(input.claimKey);
+    if (!claim) return { status: "not_found" };
+    const before = await new ResultStore(directory, now).registered(claim.claimKey, claim.attemptId);
+    const entry = await observe(input.handle, claim);
+    if (entry.state === "result" && !before) return { status: "registered", entry };
+    if (!entry.canResume) return { status: "not_resumable", entry };
+
+    const past = supersede(entry, claim, now());
+    if (minutesUsed([...claim.previous, past]) >= RESEARCH_POLICY.wallClockMinutes) return { status: "limit_reached", limit: "time", entry };
+    const remaining = subtractDecimal(entry.cost.capUSDC, entry.cost.incurredUSDC);
+    if (compareDecimal(remaining, ZERO) <= 0) return { status: "limit_reached", limit: "cost", entry };
+
+    const executor = executorOf(host);
+    const missing = missingSafeguards(await executor.capabilities().catch(() => null));
+    if (missing.length > 0) return { status: "blocked_capability", missing, entry };
+    const bundle = await new BundleStore(directory).read(claim.bundleHash);
+
+    const number = claim.attemptNumber + 1;
+    return flying(input.handle, claim.claimKey, async () => {
+      if (!await claims.takeAttempt(claim.claimKey, number)) {
+        const current = await claims.read(claim.claimKey);
+        return { status: "existing", entry: await observe(input.handle, current ?? claim) };
+      }
+      const next = await claims.update(claim, {
+        previous: [...claim.previous, past], attemptNumber: number, attemptId: attemptIdOf(claim.claimKey, number), attemptStartedAt: now().toISOString(),
+        state: "starting", agentId: null, error: null, cost: costOf(entry.cost.capUSDC, entry.cost.incurredUSDC, remaining),
+      });
+      const launched = await launch(input.handle, next, bundle, executor);
+      return { status: "resumed", entry: await observe(input.handle, launched) };
+    });
   }
 
   return {
     start,
+    status,
+    resume,
     async readBudget(handle: string): Promise<{ status: "ok"; budget: ResearchBudget } | { status: "unknown-profile" }> {
       if (!await deps.recommendations(handle)) return { status: "unknown-profile" };
       return { status: "ok", budget: await new BudgetStore(root(handle), now).read() };
