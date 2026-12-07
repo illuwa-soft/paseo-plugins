@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import type { InstallPlan, PlanResult } from "../shared/contracts";
 import { groupByOwner, planSections, shortPath, statusCounts } from "./model";
-import { FactoryMapScreen } from "./screen";
+import { FactoryMapScreen, InstallPlanPanel, TABS } from "./screen";
 
 const mocks = vi.hoisted(() => ({ data: undefined as PlanResult | undefined, error: null as unknown }));
 vi.mock("@getpaseo/plugin/client", () => ({ useRpc: () => vi.fn() }));
@@ -15,6 +15,10 @@ vi.mock("@tanstack/react-query", () => ({
 }));
 vi.mock("react-native", () => ({ Text: "Text", View: "View", Pressable: "Pressable" }));
 vi.mock("@getpaseo/plugin/client/ui", () => ({ ScrollView: "ScrollView" }));
+vi.mock("react", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("react")>()),
+  useState: <T,>(initial: T) => [initial, vi.fn()],
+}));
 
 const PLAN: InstallPlan = JSON.parse(
   readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../server/fixtures/install-plan-v1.json"), "utf8"),
@@ -31,14 +35,7 @@ function elements(node: unknown): ReactElement<Props>[] {
 function render(result: PlanResult | undefined, compact = false, error: unknown = null) {
   mocks.data = result;
   mocks.error = error;
-  const tree = elements(
-    FactoryMapScreen({
-      host: { id: "host", label: "Host" },
-      theme: { colors: {} } as PluginScreenProps["theme"],
-      layout: { compact, platform: "web" },
-      params: {},
-    } as PluginScreenProps),
-  );
+  const tree = elements(InstallPlanPanel({ theme: { colors: {} } as PluginScreenProps["theme"], compact }));
   const texts = tree
     .filter((element) => element.type === "Text")
     .map((element) => [element.props.children].flat().join(""));
@@ -136,6 +133,23 @@ describe("factory map screen", () => {
   it("shows a failed RPC and a pending load", () => {
     expect(render(undefined, false, new Error("socket closed")).texts).toContain("RPC 오류: Error: socket closed");
     expect(render(undefined).texts).toContain("불러오는 중…");
+  });
+});
+
+describe("tabs", () => {
+  it("opens on the install links and offers the Hub triggers as a second tab", () => {
+    const tree = elements(
+      FactoryMapScreen({
+        host: { id: "host", label: "Host" },
+        theme: { colors: {} } as PluginScreenProps["theme"],
+        layout: { compact: false, platform: "web" },
+        params: {},
+      } as PluginScreenProps),
+    );
+    const texts = tree.filter((element) => element.type === "Text").map((element) => [element.props.children].flat().join(""));
+    expect(texts).toEqual(["팩토리 지도", ...TABS.map((tab) => tab.label)]);
+    expect(TABS.map((tab) => tab.label)).toEqual(["설치 링크", "Hub 트리거"]);
+    expect(tree.some((element) => element.type === InstallPlanPanel)).toBe(true);
   });
 });
 

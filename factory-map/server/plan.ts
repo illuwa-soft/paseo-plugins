@@ -1,14 +1,11 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { execCommand } from "@getpaseo/plugin/server";
+import { commandRunner, describeFailure, type RunScript, type ScriptOutput } from "./command";
 import { PLAN_SCHEMA, type PlanResult, planSchema } from "../shared/contracts";
 
 const RUN_TIMEOUT_MS = 60_000;
-/** The longest error text passed to the screen; stderr past this is cut from the front. */
-export const MAX_ERROR_CHARS = 2_000;
-
-export type ScriptOutput = { stdout: string; stderr: string };
-export type RunScript = (command: string, args: string[]) => Promise<ScriptOutput>;
+export { MAX_ERROR_CHARS } from "./command";
+export type { RunScript, ScriptOutput } from "./command";
 
 export type LoadPlanDeps = {
   run?: RunScript;
@@ -21,35 +18,6 @@ export function planScriptPath(home: string = homedir()): string {
   return join(home, ".local/share/paseo-host/agents/harness/install_plan.py");
 }
 
-/** The daemon may be started by launchd with a bare PATH that has no Homebrew python3. */
-function commandEnv(): NodeJS.ProcessEnv {
-  const path = ["/opt/homebrew/bin", "/usr/local/bin", join(homedir(), ".local/bin"), process.env.PATH ?? ""]
-    .filter(Boolean)
-    .join(":");
-  return { ...process.env, PATH: path };
-}
-
-const defaultRun: RunScript = (command, args) =>
-  execCommand(command, args, { env: commandEnv(), timeout: RUN_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 });
-
-function tail(text: string): string {
-  const trimmed = text.trim();
-  return trimmed.length > MAX_ERROR_CHARS ? `…${trimmed.slice(-MAX_ERROR_CHARS)}` : trimmed;
-}
-
-type ExecFailure = { code?: unknown; signal?: unknown; stderr?: unknown; message?: unknown };
-
-/** Turns an execFile rejection into the text the screen shows: what failed, then stderr as printed. */
-function describeFailure(error: unknown): { kind: "spawn" | "exit"; message: string } {
-  const failure = (typeof error === "object" && error !== null ? error : {}) as ExecFailure;
-  const message = typeof failure.message === "string" ? failure.message.split("\n")[0] ?? "" : String(error);
-  // A string code (ENOENT, EACCES, ...) means the process never ran; a number is its exit status.
-  if (typeof failure.code === "string") return { kind: "spawn", message: tail(message) };
-  const status = typeof failure.code === "number" ? `exit ${failure.code}` : `signal ${String(failure.signal ?? "-")}`;
-  const stderr = typeof failure.stderr === "string" ? tail(failure.stderr) : "";
-  return { kind: "exit", message: stderr ? `install_plan.py ${status}\n${stderr}` : `install_plan.py ${status}: ${tail(message)}` };
-}
-
 /**
  * Runs the installer's plan and returns it validated, or the reason it could not be shown.
  *
@@ -58,7 +26,7 @@ function describeFailure(error: unknown): { kind: "spawn" | "exit"; message: str
  * client; on failure it carries stderr, which the plan script keeps free of file contents.
  */
 export async function loadPlan(deps: LoadPlanDeps = {}): Promise<PlanResult> {
-  const run = deps.run ?? defaultRun;
+  const run = deps.run ?? commandRunner(RUN_TIMEOUT_MS);
   const script = deps.script ?? planScriptPath();
   const ranAt = (deps.now ?? (() => new Date()))().toISOString();
 
@@ -66,7 +34,7 @@ export async function loadPlan(deps: LoadPlanDeps = {}): Promise<PlanResult> {
   try {
     output = await run("python3", [script, "--json"]);
   } catch (error) {
-    return { status: "error", ranAt, ...describeFailure(error) };
+    return { status: "error", ranAt, ...describeFailure("install_plan.py", error) };
   }
 
   let parsed: unknown;
