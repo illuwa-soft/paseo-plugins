@@ -10,7 +10,7 @@ import { configSchema } from "../shared/contracts";
 import type { Host } from "./agent";
 import { HostUnavailable } from "./delivery";
 import type { Assignment, Market } from "./market-client";
-import { startPoller } from "./poller";
+import { STOP_WAIT_MS, startPoller } from "./poller";
 
 afterEach(() => { vi.useRealTimers(); });
 
@@ -49,7 +49,7 @@ it("refuses hire.created and change requests before the host connection exists, 
     const state = JSON.parse(await readFile(join(home, "plugin-data", "near-market", "state.json"), "utf8"));
     expect(state.deliveries.map((entry: { id: string }) => entry.id)).toEqual(["d-2"]);
   } finally {
-    poller.stop();
+    await poller.stop();
     vi.unstubAllEnvs();
     await rm(home, { recursive: true, force: true });
   }
@@ -89,7 +89,7 @@ it("publishes a manual query as one snapshot and keeps the previous data when bi
     expect(agents.create).not.toHaveBeenCalled();
     expect(market.assignments).toHaveBeenCalledTimes(3);
   } finally {
-    poller.stop();
+    await poller.stop();
     await rm(home, { recursive: true, force: true });
   }
 });
@@ -115,10 +115,42 @@ async function pollerScenario() {
   return {
     home, config, listeners, hooks, send, market, agents, poller, statePath, host, refresh,
     async state() { return JSON.parse(await readFile(statePath, "utf8")); },
-    // stop() does not wait for an in-flight tick, which may still be writing state; rm retries ENOTEMPTY.
-    async cleanup() { poller.stop(); vi.unstubAllEnvs(); await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }); },
+    async cleanup() { await poller.stop(); vi.unstubAllEnvs(); await rm(home, { recursive: true, force: true }); },
   };
 }
+
+it("stop() waits for the in-flight tick's state write, and nothing writes after it", async () => {
+  const s = await pollerScenario();
+  let release = () => {};
+  s.agents.create.mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve("worker-agent"); }));
+  try {
+    s.poller.remember(s.host);
+    await vi.waitFor(() => expect(s.agents.create).toHaveBeenCalledOnce());
+    let stopped = false;
+    const stopping = s.poller.stop().then(() => { stopped = true; });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(stopped).toBe(false);
+    release();
+    await stopping;
+    const written = await readFile(s.statePath, "utf8");
+    expect(JSON.parse(written).rows[pendingId]).toMatchObject({ phase: "active", agentId: "worker-agent" });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(await readFile(s.statePath, "utf8")).toBe(written);
+  } finally { release(); await s.cleanup(); }
+});
+
+it("stop() gives up waiting on a hung tick after STOP_WAIT_MS", async () => {
+  const s = await pollerScenario();
+  s.agents.create.mockImplementationOnce(() => new Promise(() => {}));
+  try {
+    s.poller.remember(s.host);
+    await vi.waitFor(() => expect(s.agents.create).toHaveBeenCalledOnce());
+    vi.useFakeTimers();
+    const stopping = s.poller.stop();
+    await vi.advanceTimersByTimeAsync(STOP_WAIT_MS);
+    await expect(stopping).resolves.toBeUndefined();
+  } finally { vi.useRealTimers(); await s.cleanup(); }
+});
 
 it("keeps hire.created pending without a host, then processes it as soon as a hook brings the host", async () => {
   const s = await pollerScenario();

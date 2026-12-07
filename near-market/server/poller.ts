@@ -13,6 +13,8 @@ import { StateStore, type State } from "./state";
 
 /** A webhook hire left pending this long without polling finishing it notifies the user. */
 export const PENDING_NOTICE_MS = 10 * 60_000;
+/** How long stop() waits for an in-flight tick and queued state writes, so a hung market call cannot block unload. */
+export const STOP_WAIT_MS = 5_000;
 
 export interface PollerDeps {
   market(config: Config): Promise<Market>;
@@ -45,6 +47,8 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
   let failures = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let turnTimer: ReturnType<typeof setTimeout> | undefined;
+  let ticking: Promise<void> = Promise.resolve();
+  let stopping: Promise<void> | undefined;
   let pendingNoticed = false;
   const announce = createAnnouncer(server.notifications);
   const notice = createReworkAnnouncer(server.notifications);
@@ -95,8 +99,12 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
     connection = "connected";
   }
 
-  async function tick(): Promise<void> {
-    if (stopped || busy) return;
+  function tick(): Promise<void> {
+    if (stopped || busy) return ticking;
+    ticking = poll();
+    return ticking;
+  }
+  async function poll(): Promise<void> {
     busy = true;
     again = false;
     const manual = requested;
@@ -230,7 +238,16 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
       try { return await rework(config, id); }
       finally { reworking.delete(id); }
     },
-    stop() { stopped = true; if (timer) clearTimeout(timer); if (turnTimer) clearTimeout(turnTimer); unsubscribe(); off.forEach((cleanup) => cleanup()); },
+    /** Resolves once the in-flight tick and queued state writes finish, or after STOP_WAIT_MS; repeat calls share it. */
+    stop(): Promise<void> {
+      if (stopping) return stopping;
+      stopped = true; if (timer) clearTimeout(timer); if (turnTimer) clearTimeout(turnTimer); unsubscribe(); off.forEach((cleanup) => cleanup());
+      let cap: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<void>((resolve) => { cap = setTimeout(resolve, STOP_WAIT_MS); });
+      // The queue is read after the tick ends, so it includes the tick's last serial write.
+      stopping = Promise.race([ticking.then(() => queue), timeout]).then(() => {}).finally(() => clearTimeout(cap));
+      return stopping;
+    },
   };
 
   async function rework(config: Config, id: string): Promise<boolean> {

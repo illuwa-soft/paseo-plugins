@@ -28,7 +28,8 @@ export function manageProfiles(server: PluginServerContext) {
       const profiles = document.status === "ready" ? configuredProfiles(document.values) : [];
       for (const [handle, entry] of entries) {
         if (profiles.some((profile) => profile.handle === handle)) continue;
-        entry.worker.stop();
+        // A profile re-added later reuses this root, so its old poller must be done writing first.
+        await entry.worker.stop();
         entries.delete(handle);
       }
       return profiles.map((config) => {
@@ -72,11 +73,12 @@ export function manageProfiles(server: PluginServerContext) {
       if (value) active.forEach(({ worker }) => worker.remember(value));
       return active;
     },
-    stop() {
+    async stop(): Promise<void> {
       stopped = true;
       unsubscribe();
-      for (const { worker } of entries.values()) worker.stop();
+      const workers = [...entries.values()].map(({ worker }) => worker.stop());
       entries.clear();
+      await Promise.all(workers);
     },
   };
 }
