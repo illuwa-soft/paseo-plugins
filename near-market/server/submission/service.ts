@@ -15,7 +15,7 @@ import { recheckRevision, type JobReader } from "../approval/recheck";
 import { evaluate, expiryOf } from "../approval/record";
 import { jobFailure, ledgerRoot } from "../approval/service";
 import { approvalRoot, CandidateStore, type CandidateRecord } from "../approval/store";
-import { marketErrorFields } from "../recommend/collect";
+import { marketErrorFields } from "../market-errors";
 import type { Workload } from "../recommend/engine";
 import { StateStore } from "../state";
 import { agrees, bidRowOf, bidsOnJob, classify, findingOf, settledBy, snapshotOf, type BidSnapshot } from "./compare";

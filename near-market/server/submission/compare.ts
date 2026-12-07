@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { ApprovalPreview } from "../../shared/approval";
 import { compareDecimal, isDecimal } from "../../shared/decimal";
 import { bidIdSchema, type AttemptState, type ComparedField, type Comparison, type FieldResult, type ReadbackFinding } from "../../shared/submission";
-import { marketErrorFields } from "../recommend/collect";
+import { marketErrorFields } from "../market-errors";
 
 /** The bid the approval allows, as the comparisons need it. */
 export interface BidSnapshot {

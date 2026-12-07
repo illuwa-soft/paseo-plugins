@@ -3,12 +3,10 @@ import { z } from "zod";
 import { MARKET_API_BASE } from "../../shared/contracts";
 import { boardPagePath, RECOMMENDATION_POLICY, type PartialReason } from "../../shared/recommendation";
 import type { BoardSource } from "../market-client";
+import { marketErrorFields, type MarketErrorFields } from "../market-errors";
 import { canonical, sha256 } from "./canonical";
 
 export const RUN_SCHEMA = "near-market.board-run.v1";
-
-/** The fields a market error body may leave in a run (#69): an error code and a request id, nothing else. */
-export interface MarketErrorFields { code: string | null; requestId: string | null }
 
 /**
  * One board GET as recorded in a run. A 200 body is kept so the engine can replay it; any other
@@ -71,23 +69,6 @@ export function runJobs(run: Pick<BoardRun, "pages">): BoardJob[] {
     (parsePage(page.body) ?? []).forEach((job) => { if (!seen.has(job.jobId)) seen.set(job.jobId, job); });
   }
   return [...seen.values()];
-}
-
-// Error codes and request ids are short tokens; anything else could be free text and is dropped.
-const errorToken = (value: unknown, max: number): string | null =>
-  typeof value === "string" && value.length <= max && /^[A-Za-z0-9._:-]+$/.test(value) ? value : null;
-
-/** The allowed fields of a market error body: a code and a request id, each only when it is a plain token. */
-export function marketErrorFields(body: string): MarketErrorFields {
-  let json: unknown;
-  try { json = JSON.parse(body); } catch { return { code: null, requestId: null }; }
-  if (typeof json !== "object" || json === null) return { code: null, requestId: null };
-  const record = json as Record<string, unknown>;
-  const nested = typeof record.error === "object" && record.error !== null ? record.error as Record<string, unknown> : {};
-  return {
-    code: errorToken(record.code, 64) ?? errorToken(nested.code, 64) ?? errorToken(record.error, 64),
-    requestId: errorToken(record.requestId, 128) ?? errorToken(record.request_id, 128) ?? errorToken(nested.requestId, 128),
-  };
 }
 
 function queryOf(url: string): Record<string, string> {
