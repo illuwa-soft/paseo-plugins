@@ -23,6 +23,7 @@ import { approvalService, type JobReader } from "./service";
 import { approvalIdOf, approvalRoot, CandidateStore } from "./store";
 import { sha256Text } from "./payload";
 import { ApprovalLedger, LEDGER_FILE, type LedgerHooks } from "./ledger";
+import { currentInputsOf } from "./current";
 
 let home: string;
 beforeEach(async () => {
@@ -66,8 +67,8 @@ function snapshot() {
 async function setup(options: { status?: string; ledgerHooks?: LedgerHooks } = {}) {
   const board = fakeMarket([{ body: { jobs: [job(1), job(2), job(3)] } }, { body: { jobs: [] } }]);
   const values: Settings = configSchema.parse({ enabled: false, handle });
-  const economicsValues = economicsSchema.parse({ hourlyRate: "20", costTableVersion: "t1" });
-  const economics = { read: async () => ({ status: "ready", values: economicsValues }) };
+  const rates = { values: economicsSchema.parse({ hourlyRate: "20", costTableVersion: "t1" }) };
+  const economics = { read: async () => ({ status: "ready", values: rates.values }) };
   const recommendations = startRecommendations({ read: async () => ({ status: "ready", values }), subscribe: () => () => {} },
     { board: async () => new MarketClient(TOKEN, board.request), root: recommendationRoot, now: () => new Date(), economics, workload: async () => null });
   await recommendations.refresh(handle);
@@ -107,12 +108,13 @@ async function setup(options: { status?: string; ledgerHooks?: LedgerHooks } = {
   const make = () => approvalService({
     async profile(name) { return name === handle ? { binding: () => binding, market: () => jobReader() } : null; },
     research: (name, claimKey) => research.registered(name, claimKey),
+    inputs: (name) => currentInputsOf(recommendationRoot(name), economics),
     now: () => new Date(clock.at),
     ...(options.ledgerHooks ? { ledgerHooks: options.ledgerHooks } : {}),
   });
   const service = make();
   return {
-    service, board, recommendations, claimKey: context.claimKey, create, clock,
+    service, board, recommendations, claimKey: context.claimKey, create, clock, rates,
     /** A new service over the same plugin-data, as after a daemon restart. */
     restart: make,
     setBinding(value: BindingRecord | null) { binding = value; },
@@ -432,6 +434,40 @@ describe("market.approval.approve", () => {
       expect(await context.service.approve(approveInput(back))).toMatchObject({ status: "refused", reasons: [{ code: "candidate_store_corrupt" }] });
 
       expect((await ledgerEvents()).map((event) => event.revision)).toEqual([1, 4]);
+      expect(market.posts()).toBe(0);
+    } finally { context.recommendations.stop(); }
+  });
+
+  it("approves nothing once the rate settings, the Myself list or the operator inputs changed after the research (PR #80, S1)", async () => {
+    const context = await setup();
+    try {
+      const market = liveMarket(job(3, { entriesCloseAt: iso(120 * MINUTE) }));
+      context.setReader(async () => new MarketClient(TOKEN, market.request));
+      const before = context.rates.values;
+
+      // The stale check reads plugin-data only: a refused approval makes no job GET.
+      const refusedWith = async (code: string) => {
+        const r = prepared(await context.service.prepare({ handle, claimKey: context.claimKey, terms }));
+        const reads = market.calls.length;
+        expect(await context.service.approve(approveInput(r))).toMatchObject({ status: "refused", reasons: [{ code }], nonceConsumed: true });
+        expect(market.calls.length).toBe(reads);
+      };
+
+      // A raised hourly rate is a new cost table: the research's settings hash no longer holds.
+      context.rates.values = { ...before, hourlyRate: "40" };
+      await refusedWith("settings_changed");
+      context.rates.values = before;
+
+      // A new inputs revision, here a raised cost estimate.
+      await context.recommendations.saveInputs({ handle, baseRevision: 1, job: { jobId, inputs: jobInputsEdit.parse({ amount: "30", amountSource: "proposed",
+        costs: [{ id: "work", kind: "time", phase: "post_award", low: "1", base: "1", high: "2" }] }) } });
+      await refusedWith("inputs_changed");
+
+      // An added Myself commitment is named apart from the revision it came with.
+      await context.recommendations.saveInputs({ handle, baseRevision: 2, myself: { commitments: [{ id: "m1", label: "", hours: "30", containerUnits: null }], complete: true } });
+      await refusedWith("myself_changed");
+
+      expect(await ledgerText()).toBe("");
       expect(market.posts()).toBe(0);
     } finally { context.recommendations.stop(); }
   });

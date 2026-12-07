@@ -27,6 +27,7 @@ import { ApprovalLedger, LEDGER_FILE, type ConsumeEvent } from "../approval/ledg
 import { sha256Text } from "../approval/payload";
 import { approvalService } from "../approval/service";
 import { approvalRoot, CandidateStore } from "../approval/store";
+import { currentInputsOf } from "../approval/current";
 import { submissionService } from "./service";
 import { RETENTION_POLICY } from "../../shared/audit";
 import { observedKinds } from "../audit/observations";
@@ -143,15 +144,33 @@ function bidMarket(initial: Record<string, unknown>) {
   return { state, request, calls, posts: () => calls.filter((call) => call.method !== "GET") };
 }
 
-async function setup(options: { failCommit?: () => boolean; failAfterRename?: () => boolean } = {}) {
+/** This job's post-award estimate: `hours` of work at the hourly rate and up to 2 container units. */
+const costsOf = (hours: string) => [
+  { id: "work", kind: "time", phase: "post_award", low: "0.25", base: "0.5", high: hours },
+  { id: "box", kind: "container", phase: "post_award", rateId: "box", low: "1", base: "1", high: "2" },
+];
+const schedulePass = { gateId: "schedule", choice: "pass", source: "manual", confidence: null, reason: "납품 SLA 확인", evidenceHash: "", at: "2026-12-07T00:00:00Z" };
+const myselfOf = (hours: string[]) => ({ commitments: hours.map((value, index) => ({ id: `m${index + 1}`, label: "", hours: value, containerUnits: "0" })), complete: true });
+
+/**
+ * By default the current inputs pass on their own: A 30, cost high 1h × 20 + 2 × 0.5 = 21, so the net
+ * low is 30 × 0.95 − 21 = 7.5; hours 2 (Myself) + 1 (job-old) + 1 (this job) of 40, containers 2 of 4.
+ * `hourHigh` and `availableHours` set them to fail from the start while the bundle copy still says pass.
+ */
+async function setup(options: { failCommit?: () => boolean; failAfterRename?: () => boolean; hourHigh?: string; availableHours?: string } = {}) {
   const board = fakeMarket([{ body: { jobs: [job(1), job(2), job(3)] } }, { body: { jobs: [] } }]);
   const values: Settings = configSchema.parse({ enabled: false, handle });
-  const economicsValues = economicsSchema.parse({ hourlyRate: "20", costTableVersion: "t1" });
-  const economics = { read: async () => ({ status: "ready", values: economicsValues }) };
+  const rates = { values: economicsSchema.parse({ hourlyRate: "20", costTableVersion: "t1", availableHours: options.availableHours ?? "40", containerLimit: "4",
+    rates: [{ id: "box", kind: "container", unit: "container", price: "0.5" }] }) };
+  const economics = { read: async () => ({ status: "ready", values: rates.values }) };
   const recommendations = startRecommendations({ read: async () => ({ status: "ready", values }), subscribe: () => () => {} },
     { board: async () => new MarketClient(TOKEN, board.request), root: recommendationRoot, now: () => new Date(), economics, workload: async () => null });
   await recommendations.refresh(handle);
-  await recommendations.saveInputs({ handle, baseRevision: 0, job: { jobId, inputs: jobInputsEdit.parse({ amount: "30", amountSource: "proposed", costs: [] }) } });
+  await recommendations.saveInputs({ handle, baseRevision: 0, job: { jobId, inputs: jobInputsEdit.parse({ amount: "30", amountSource: "proposed",
+    costs: costsOf(options.hourHigh ?? "1"), judgments: [schedulePass] }) } });
+  await recommendations.saveInputs({ handle, baseRevision: 1, job: { jobId: "job-old", inputs: jobInputsEdit.parse({ amount: "10", amountSource: "existing_bid",
+    costs: [{ id: "work", kind: "time", phase: "post_award", low: "1", base: "1", high: "1" }], judgments: [schedulePass] }) } });
+  await recommendations.saveInputs({ handle, baseRevision: 2, myself: myselfOf(["2"]) });
   await mkdir(researchRoot(handle), { recursive: true });
   await writeFile(join(researchRoot(handle), CRITERIA_SNAPSHOT_FILE), JSON.stringify(snapshot()));
   const contexts: { claimKey: string; attemptId: string; bundleHash: string }[] = [];
@@ -218,9 +237,10 @@ async function setup(options: { failCommit?: () => boolean; failAfterRename?: ()
       };
     },
     research: registered, now: () => new Date(clock.at), ledgerHooks: hooks,
+    inputs: (name) => currentInputsOf(recommendationRoot(name), economics),
     sleep: async (ms) => { sleeps.push(ms); await waits.onSleep(sleeps.length); },
   }); services.push(service); return service; };
-  return { approvals, service: make(), restart: make, market, live, clock, sleeps, waits, claimKey: context.claimKey };
+  return { approvals, service: make(), restart: make, market, live, clock, sleeps, waits, claimKey: context.claimKey, rates, recommendations };
 }
 
 type Context = Awaited<ReturnType<typeof setup>>;
@@ -381,6 +401,71 @@ describe("market.bid.submit", () => {
     const input = await approved(context);
     expect(await context.service.submit(input)).toMatchObject({ reasons: [{ code: "net_payout_unconfirmed" }] });
     expect(context.market.posts()).toHaveLength(0);
+  });
+
+  describe("current operator inputs, rate settings and workload (PR #80, S1)", () => {
+    it("refuses a raised hourly rate or reduced available hours as a settings change, and sends once when they are back", async () => {
+      const context = await setup();
+      const input = await approved(context);
+      const before = context.rates.values;
+      context.rates.values = { ...before, hourlyRate: "40" };
+      expect(await context.service.submit(input)).toMatchObject({ status: "refused", reasons: [{ code: "settings_changed" }] });
+      context.rates.values = { ...before, availableHours: "3" };
+      expect(await context.service.submit(input)).toMatchObject({ status: "refused", reasons: [{ code: "settings_changed" }] });
+      expect(context.market.posts()).toHaveLength(0);
+      expect((await ledgerKinds()).map((event) => event.kind)).toEqual(["approval"]);
+      // Unchanged inputs: the same approval still submits, once.
+      context.rates.values = before;
+      expect(await context.service.submit(input)).toMatchObject({ status: "attempt", created: true });
+      expect(context.market.posts()).toHaveLength(1);
+    });
+
+    it("refuses a raised cost estimate as an inputs change: no consume, no POST", async () => {
+      const context = await setup();
+      const input = await approved(context);
+      await context.recommendations.saveInputs({ handle, baseRevision: 3, job: { jobId, inputs: jobInputsEdit.parse({ amount: "30", amountSource: "proposed",
+        costs: costsOf("1.5"), judgments: [schedulePass] }) } });
+      expect(await context.service.submit(input)).toMatchObject({ status: "refused", reasons: [{ code: "inputs_changed", detail: expect.stringContaining("r3") }] });
+      expect(context.market.posts()).toHaveLength(0);
+      expect((await ledgerKinds()).map((event) => event.kind)).toEqual(["approval"]);
+    });
+
+    it("refuses an added Myself commitment as a Myself change", async () => {
+      const context = await setup();
+      const input = await approved(context);
+      await context.recommendations.saveInputs({ handle, baseRevision: 3, myself: myselfOf(["2", "30"]) });
+      expect(await context.service.submit(input)).toMatchObject({ status: "refused", reasons: [{ code: "myself_changed" }] });
+      expect(context.market.posts()).toHaveLength(0);
+      expect((await ledgerKinds()).map((event) => event.kind)).toEqual(["approval"]);
+    });
+
+    it("computes the net low from the current inputs, not from the research bundle", async () => {
+      // Cost high 1.5h × 20 + 1 = 31 > 28.5: the bundle copy still says a net low of 12.5.
+      const context = await setup({ hourHigh: "1.5" });
+      const input = await approved(context);
+      expect(await context.service.submit(input)).toMatchObject({ status: "refused", reasons: [{ code: "net_payout_unconfirmed", detail: expect.stringContaining("-2.5") }] });
+      expect(context.market.posts()).toHaveLength(0);
+    });
+
+    it("computes capacity from the current hours, containers and workload, not from the bundle's gate", async () => {
+      // 2 (Myself) + 1 (job-old) + 1 (this job) = 4 hours of 3: the bundle copy still says the gate passed.
+      const context = await setup({ availableHours: "3" });
+      const input = await approved(context);
+      expect(await context.service.submit(input)).toMatchObject({ status: "refused", reasons: [{ code: "capacity_exceeded", detail: expect.stringContaining("capacity_hold") }] });
+      expect(context.market.posts()).toHaveLength(0);
+    });
+
+    it("reads the inputs again right before the consume: a change during the own-bid read sends nothing", async () => {
+      const context = await setup();
+      const input = await approved(context);
+      const before = context.rates.values;
+      context.market.state.onGet = (url) => {
+        if (url.startsWith(`${MARKET_API_BASE}agents/me/bids`)) context.rates.values = { ...before, hourlyRate: "40" };
+      };
+      expect(await context.service.submit(input)).toMatchObject({ status: "refused", reasons: [{ code: "settings_changed" }] });
+      expect(context.market.posts()).toHaveLength(0);
+      expect((await ledgerKinds()).map((event) => event.kind)).toEqual(["approval"]);
+    });
   });
 
   it("refuses a job that is no longer open even when the approval was given for it", async () => {

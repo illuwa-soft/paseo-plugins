@@ -6,6 +6,7 @@ import { MarketError, TokenInvalid, VaultLocked } from "../market-client";
 import { buildCandidate, type JobRead, type RegisteredResearch } from "./candidate";
 import { sha256Text } from "./payload";
 import { approvalIdOf, approvalRoot, CandidateStore, type CandidateRecord } from "./store";
+import type { CurrentInputs } from "./current";
 import { recheckRevision, type JobReader } from "./recheck";
 import { ApprovalLedger, LEDGER_FILE, LedgerCorrupt, type ApprovalEvent, type LedgerHooks } from "./ledger";
 import { NonceBook, handleMatches } from "./nonce";
@@ -29,6 +30,11 @@ export interface ApprovalDeps {
   profile(handle: string): Promise<ApprovalProfile | null>;
   /** The registered research result (#75) of a claim and the bundle it ran on. */
   research(handle: string, claimKey: string): Promise<RegisteredResearch | null>;
+  /**
+   * The current operator inputs and rate settings. Given, an approval is refused when either differs
+   * from what the research ran on (PR #80, S1).
+   */
+  inputs?(handle: string): Promise<CurrentInputs>;
   root?(handle: string): string;
   now?(): Date;
   /** Test seam for the ledger's write path. */
@@ -164,6 +170,7 @@ export function approvalService(deps: ApprovalDeps) {
       research: () => deps.research(input.handle, latest.preview.research.claimKey),
       market: () => profile.market(),
       ...(profile.sameCredential ? { sameCredential: profile.sameCredential } : {}),
+      ...(deps.inputs ? { current: () => deps.inputs!(input.handle) } : {}),
     });
     if (!checked.ok) return { status: "refused", reasons: checked.reasons, nonceConsumed: true };
     const { binding } = checked;

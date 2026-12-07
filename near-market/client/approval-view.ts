@@ -135,6 +135,9 @@ const approveRefusals: Record<ApproveRefusalCode, string> = {
   clock_unknown: "현재 시각을 확인할 수 없음",
   ledger_corrupt: "승인 원장 손상",
   ledger_write_failed: "승인 원장 기록 실패",
+  settings_changed: "조사 뒤 단가·원가표·용량 설정 변경",
+  myself_changed: "조사 뒤 Myself 약정 변경",
+  inputs_changed: "조사 뒤 운영 입력 변경",
 };
 export function approveRefusalLabel(code: ApproveRefusalCode): string { return approveRefusals[code]; }
 

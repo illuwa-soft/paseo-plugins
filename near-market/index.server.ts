@@ -15,6 +15,7 @@ import { readResearchStatus, resumeResearch } from "./shared/research-status";
 import { recommendationRoot } from "./server/recommend/store";
 import { approveApproval, prepareApproval } from "./shared/approval";
 import { approvalService } from "./server/approval/service";
+import { currentInputsOf } from "./server/approval/current";
 import { readBidAttempt, submissionSettings, submitBid, writeGateOf } from "./shared/submission";
 import { submissionService } from "./server/submission/service";
 import { readAudit } from "./shared/audit";
@@ -112,6 +113,7 @@ export default function contribute(server: PluginServerContext) {
       } : null;
     },
     research: (handle, claimKey) => research.registered(handle, claimKey),
+    inputs: (handle) => currentInputsOf(recommendationRoot(handle), economics),
   });
   server.handle(prepareApproval, (input) => approval.prepare(input));
   server.handle(approveApproval, (input) => observed(input.handle, approval.approve(input)));
@@ -130,6 +132,8 @@ export default function contribute(server: PluginServerContext) {
       } : null;
     },
     research: (handle, claimKey) => research.registered(handle, claimKey),
+    // The operator inputs and rate settings now, for the stale, capacity and net-low checks (PR #80, S1).
+    inputs: (handle) => currentInputsOf(recommendationRoot(handle), economics),
   });
   server.handle(submitBid, (input) => observed(input.handle, submission.submit(input)));
   server.handle(readBidAttempt, (input) => submission.attempt(input));

@@ -183,7 +183,7 @@ export function startRecommendations(settings: RecommendationSettings, deps: Rec
 }
 
 /** A stored inputs revision as the engine's inputs and judgments; no revision gives the empty input. */
-function engineInputs(document: OperatorInputsDocument | null) {
+export function engineInputs(document: OperatorInputsDocument | null) {
   if (!document) return { inputs: { revision: null }, judgments: {} };
   return {
     inputs: { revision: String(document.revision), jobs: document.jobs, myself: document.myself },

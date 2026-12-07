@@ -25,7 +25,7 @@ const schema = z.object({
 export type Observations = z.infer<typeof schema>;
 
 /** Refusals that mean an approval no longer matched what it was given for. */
-const STALE_CODES = new Set(["approval_stale", "payload_changed", "credential_changed", "revision_stale"]);
+const STALE_CODES = new Set(["approval_stale", "payload_changed", "credential_changed", "revision_stale", "settings_changed", "myself_changed", "inputs_changed"]);
 /** Refusals caused by a failure rather than by a check: a store or a market read that failed. */
 const ERROR_CODES = new Set([
   "ledger_corrupt", "ledger_write_failed", "lock_failed", "precheck_failed", "bids_unavailable", "job_unavailable",
