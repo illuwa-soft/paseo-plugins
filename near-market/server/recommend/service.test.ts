@@ -100,12 +100,53 @@ it("keeps the previous run on show when no page could be read", async () => {
 
 it("caps stored runs at the policy's count, removing the oldest", async () => {
   const store = new RunStore(join(home, "runs-cap"), 2);
-  const base = { schema: "near-market.board-run.v1", caller: "agent-token", complete: true, partialReasons: [], contentHash: "h", policyVersion: "p", gateTableVersion: "g", pages: [] } as const;
+  const base = { schema: "near-market.board-run.v1", caller: "agent-token", complete: true, partialReasons: [], contentHash: "h", policyVersion: "p", gateTableVersion: "g",
+    costTableVersion: "c", criteria: null, pages: [] } as const;
   for (const minute of [1, 2, 3]) {
     const at = `2026-12-07T00:0${minute}:00.000Z`;
     await store.save({ ...base, runId: `run-${minute}`, startedAt: at, finishedAt: at, partialReasons: [], pages: [] });
   }
   expect((await store.list()).map((name) => name.slice(-10, -5))).toEqual(["run-2", "run-3"]);
+});
+
+it("removes runs older than 30 days but always keeps the newest one", async () => {
+  const now = new Date("2026-12-07T00:00:00.000Z");
+  const store = new RunStore(join(home, "runs-age"), RECOMMENDATION_POLICY.maxStoredRuns, () => now);
+  const base = { schema: "near-market.board-run.v1", caller: "agent-token", complete: true, partialReasons: [], contentHash: "h", policyVersion: "p", gateTableVersion: "g",
+    costTableVersion: "c", criteria: null, pages: [] } as const;
+  const day = 24 * 60 * 60_000;
+  const save = (runId: string, age: number) => {
+    const at = new Date(now.getTime() - age).toISOString();
+    return store.save({ ...base, runId, startedAt: at, finishedAt: at, partialReasons: [], pages: [] });
+  };
+  await save("old-a", 40 * day);
+  await save("old-b", 31 * day);
+  // The only run left is kept even when it is past the age limit.
+  expect((await store.list()).map((name) => name.slice(-10, -5))).toEqual(["old-b"]);
+  await save("new-1", 29 * day);
+  await save("new-2", 0);
+  expect((await store.list()).map((name) => name.slice(-10, -5))).toEqual(["new-1", "new-2"]);
+});
+
+it("keeps no raw body of a 4xx or 5xx board response in the run file, only its status and allowed error fields", async () => {
+  const leak = "internal trace: user row 42";
+  for (const status of [429, 500]) {
+    const market = fakeMarket([page(0, 5), { status, body: { code: `e${status}`, requestId: `r-${status}`, message: leak } }]);
+    const service = startRecommendations(settings(), deps(market));
+    const root = recommendationRoot(`${handle}`);
+    try {
+      await rm(root, { recursive: true, force: true });
+      await service.refresh(handle);
+      const [name] = await new RunStore(root).list();
+      const raw = await readFile(join(root, "runs", name!), "utf8");
+      expect(raw).not.toContain(leak);
+      expect(raw).not.toContain("message");
+      const failed = JSON.parse(raw).pages[1];
+      expect(failed).toEqual(expect.objectContaining({ status, body: null, sha256: null, marketError: { code: `e${status}`, requestId: `r-${status}` } }));
+      expect(JSON.stringify((await service.read()).profiles)).not.toContain(leak);
+      expect(market.posts()).toBe(0);
+    } finally { service.stop(); }
+  }
 });
 
 it("refreshes while assignment processing holds the state lock, without taking or releasing it", async () => {

@@ -37,6 +37,7 @@ function meta(run: BoardRun): RunMeta {
   return {
     runId: run.runId, startedAt: run.startedAt, finishedAt: run.finishedAt, caller: run.caller, complete: run.complete,
     partialReasons: run.partialReasons, contentHash: run.contentHash, policyVersion: run.policyVersion, gateTableVersion: run.gateTableVersion,
+    costTableVersion: run.costTableVersion, criteria: run.criteria,
     pages: run.pages.map(({ body: _body, ...page }) => page), jobs: runJobs(run).length,
   };
 }
@@ -85,7 +86,7 @@ export function startRecommendations(settings: RecommendationSettings, deps: Rec
   function refresh(profile: Profile): Promise<void> {
     if (profile.inFlight) return profile.inFlight;
     const run = (async () => {
-      const store = new RunStore(deps.root(profile.config.handle));
+      const store = new RunStore(deps.root(profile.config.handle), RECOMMENDATION_POLICY.maxStoredRuns, deps.now);
       let collected: BoardRun;
       try { collected = await collectBoard(await deps.board(profile.config), { now: deps.now }); }
       catch (error) { profile.error = error instanceof VaultLocked ? "vault-locked" : "collect-failed"; return; }
@@ -106,10 +107,12 @@ export function startRecommendations(settings: RecommendationSettings, deps: Rec
     const run = await new RunStore(deps.root(profile.config.handle)).latest().catch(() => null);
     let evaluation: Evaluation | null = null;
     if (run) {
-      const key = `${run.runId}:${run.contentHash}`;
+      // Deadlines are judged at read time, to the minute, so a cached evaluation never outlives a passed deadline by more.
+      const evaluatedAt = new Date(Math.floor(deps.now().getTime() / 60_000) * 60_000).toISOString();
+      const key = `${run.runId}:${run.contentHash}:${evaluatedAt}`;
       if (profile.cache?.key !== key) {
         // Operator inputs, stored judgments and the criteria snapshot arrive in later tickets.
-        profile.cache = { key, evaluation: evaluate({ run, criteria: null, inputs: { revision: null }, judgments: {}, policy: RECOMMENDATION_POLICY }) };
+        profile.cache = { key, evaluation: evaluate({ run, evaluatedAt, criteria: run.criteria, inputs: { revision: null }, judgments: {}, policy: RECOMMENDATION_POLICY }) };
       }
       evaluation = profile.cache.evaluation;
     }

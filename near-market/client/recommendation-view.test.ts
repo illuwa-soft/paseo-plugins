@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Candidate, Evaluation, RunMeta } from "../shared/recommendation";
-import { budgetText, errorLabel, gateLabel, headline, outcomeLabel, partialLabel, runLines, sections, sourceLabel } from "./recommendation-view";
+import { RECOMMENDATION_POLICY } from "../shared/recommendation";
+import { budgetText, EMPTY_RUN_NOTE, errorLabel, gateLabel, headline, outcomeLabel, partialLabel, runLines, sections, sourceLabel } from "./recommendation-view";
 
 const row = (patch: Partial<Candidate>): Candidate => ({
   jobId: "job-1", title: "작업", visibility: "public", jobKind: "standard", jobStatus: "open", budgetAmount: "50", budgetToken: "USDC",
@@ -30,15 +31,18 @@ describe("recommendation labels", () => {
     const run: RunMeta = {
       runId: "12345678-aaaa-4aaa-8aaa-aaaaaaaaaaaa", startedAt: "2026-12-07T00:00:00.000Z", finishedAt: "2026-12-07T00:00:05.000Z", caller: "agent-token",
       complete: false, partialReasons: ["http_error"], contentHash: "abcdef0123456789".repeat(4), policyVersion: "recommendation-v1", gateTableVersion: "recommendation-v1.gates.1",
+      costTableVersion: "recommendation-v1.costs.1", criteria: null,
       pages: [
-        { url: "u0", query: {}, offset: 0, status: 200, sha256: "x", jobs: 100, error: null, fetchedAt: "t" },
-        { url: "u1", query: {}, offset: 100, status: 503, sha256: "y", jobs: null, error: "http_503", fetchedAt: "t" },
+        { url: "u0", query: {}, offset: 0, status: 200, sha256: "x", marketError: null, jobs: 100, error: null, fetchedAt: "t" },
+        { url: "u1", query: {}, offset: 100, status: 503, sha256: null, marketError: { code: "busy", requestId: null }, jobs: null, error: "http_503", fetchedAt: "t" },
       ], jobs: 100,
     };
-    const [first, second, third] = runLines(run);
+    const [first, second, third, fourth] = runLines(run);
     expect(first).toMatch(/^run 12345678 · 조회 /);
-    expect(second).toBe("부분 수집 · HTTP 오류 · GET 2페이지 · 잡 100건 · 실패 offset 100: 503");
+    expect(second).toBe("부분 수집 · HTTP 오류 · GET 2페이지 · 잡 100건 · 실패 offset 100: 503(busy)");
     expect(third).toBe("원문 hash abcdef012345 · 정책 recommendation-v1 · 판정표 recommendation-v1.gates.1");
+    expect(fourth).toBe("비용표 recommendation-v1.costs.1 · 기준 스냅샷 없음");
+    expect(runLines({ ...run, criteria: { revision: "r7", sha256: "c".repeat(64) } })[3]).toBe("비용표 recommendation-v1.costs.1 · 기준 r7(cccccccccccc)");
   });
   it("shows a missing budget as absent with a reason, never as zero", () => {
     expect(budgetText({ budgetAmount: null, budgetToken: "USDC" })).toBe("예산 없음(보드 응답에 없음)");
@@ -51,6 +55,9 @@ describe("recommendation labels", () => {
     ];
     expect(headline(row({ outcome: "exclude", gateResults: gates }))).toBe("통화: USDC가 아닌 통화(USD): 순수령 계산으로 우회 불가");
     expect(headline(row({ outcome: "hold", gateResults: gates }))).toBe("경제성: 제안 예정액(A) 필요");
+  });
+  it("states the refresh period from the policy constant", () => {
+    expect(EMPTY_RUN_NOTE).toContain(`${RECOMMENDATION_POLICY.refreshMs / 60_000}분마다`);
   });
   it("keeps the previous run on show when collection fails", () => {
     expect(errorLabel(null)).toBeNull();

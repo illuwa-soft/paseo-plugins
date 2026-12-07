@@ -36,7 +36,8 @@ it("shows run metadata, partial state and gate reasons, with no bid action anywh
     handle: "illuwa-soft", refreshing: false, lastCheckedAt: "2026-12-07T00:00:05.000Z", error: null,
     run: { runId: "12345678-aaaa-4aaa-8aaa-aaaaaaaaaaaa", startedAt: "2026-12-07T00:00:00.000Z", finishedAt: "2026-12-07T00:00:05.000Z", caller: "agent-token",
       complete: false, partialReasons: ["repeated_page"], contentHash: "a".repeat(64), policyVersion: "recommendation-v1", gateTableVersion: "recommendation-v1.gates.1",
-      pages: [{ url: "u", query: {}, offset: 0, status: 200, sha256: "x", jobs: 2, error: null, fetchedAt: "t" }], jobs: 2 },
+      costTableVersion: "recommendation-v1.costs.1", criteria: null,
+      pages: [{ url: "u", query: {}, offset: 0, status: 200, sha256: "x", marketError: null, jobs: 2, error: null, fetchedAt: "t" }], jobs: 2 },
     evaluation: { policyVersion: "recommendation-v1", gateTableVersion: "recommendation-v1.gates.1", criteria: null, inputHash: "i", outputHash: "b".repeat(64), evaluatedAt: "t",
       counts: { pass: 0, hold: 1, exclude: 1 },
       candidates: { public: [

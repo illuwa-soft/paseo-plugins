@@ -3,7 +3,7 @@ import { Pressable, Text, View } from "react-native";
 import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import { readRecommendations, type Candidate } from "../shared/recommendation";
-import { budgetText, errorLabel, gateLabel, headline, outcomeLabel, RECOMMENDATION_NOTE, runLines, sections, sourceLabel } from "./recommendation-view";
+import { budgetText, EMPTY_RUN_NOTE, errorLabel, gateLabel, headline, outcomeLabel, RECOMMENDATION_NOTE, runLines, sections, sourceLabel } from "./recommendation-view";
 
 type Colors = PluginSurfaceProps["theme"]["colors"];
 
@@ -66,7 +66,7 @@ export function Recommendations({ handle, hostId, colors }: { handle: string; ho
     {message && <Text accessibilityRole="alert" style={{ color: colors.statusWarning }}>{message}</Text>}
     {isError && <Text accessibilityRole="alert" style={{ color: colors.statusDanger }}>추천 목록을 불러오지 못했습니다.</Text>}
     {profile && errorLabel(profile.error) && <Text accessibilityRole="alert" style={{ color: colors.statusWarning }}>{errorLabel(profile.error)}</Text>}
-    {!isError && !profile?.run && <Muted colors={colors}>{data ? "아직 수집한 run이 없습니다. 활성 프로필은 15분마다 보드를 수집합니다." : "추천 목록을 불러오는 중…"}</Muted>}
+    {!isError && !profile?.run && <Muted colors={colors}>{data ? EMPTY_RUN_NOTE : "추천 목록을 불러오는 중…"}</Muted>}
     {profile?.run && <View style={{ gap: 2 }}>
       {runLines(profile.run).map((line, index) => <Text key={index} style={{ fontSize: 12, lineHeight: 18, color: index === 1 && !profile.run?.complete ? colors.statusWarning : colors.foregroundMuted }}>{line}</Text>)}
       {profile.evaluation && <Muted colors={colors}>{`판정 출력 hash ${profile.evaluation.outputHash.slice(0, 12)} · 기준 ${profile.evaluation.criteria ? profile.evaluation.criteria.revision : "스냅샷 없음"}`}</Muted>}

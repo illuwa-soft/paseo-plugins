@@ -9,12 +9,14 @@ import { RUN_SCHEMA, type BoardRun } from "./collect";
 
 const pageSchema = z.object({
   url: z.string(), query: z.record(z.string(), z.string()), offset: z.number().int(), status: z.number().int().nullable(),
-  sha256: z.string().nullable(), body: z.string().nullable(), jobs: z.number().int().nullable(), error: z.string().nullable(), fetchedAt: z.string(),
+  sha256: z.string().nullable(), body: z.string().nullable(),
+  marketError: z.object({ code: z.string().nullable(), requestId: z.string().nullable() }).nullable(), jobs: z.number().int().nullable(), error: z.string().nullable(), fetchedAt: z.string(),
 });
 const runSchema = z.object({
   schema: z.literal(RUN_SCHEMA), runId: z.string(), startedAt: z.string(), finishedAt: z.string(), caller: z.literal("agent-token"),
   complete: z.boolean(), partialReasons: z.array(z.enum(partialReasons)), contentHash: z.string(),
-  policyVersion: z.string(), gateTableVersion: z.string(), pages: z.array(pageSchema),
+  policyVersion: z.string(), gateTableVersion: z.string(), costTableVersion: z.string(),
+  criteria: z.object({ revision: z.string(), sha256: z.string() }).nullable(), pages: z.array(pageSchema),
 });
 
 /**
@@ -25,8 +27,19 @@ export function recommendationRoot(handle: string): string {
   return join(workerRoot(), "recommendations", sha256(handle));
 }
 
+/** The start time a run file name begins with, as epoch milliseconds; NaN never counts as old. */
+function startedAtOf(name: string): number {
+  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z-/.exec(name);
+  return match ? Date.parse(`${match[1]}T${match[2]}:${match[3]}:${match[4]}.${match[5]}Z`) : Number.POSITIVE_INFINITY;
+}
+
 export class RunStore {
-  constructor(readonly root: string, private readonly keep: number = RECOMMENDATION_POLICY.maxStoredRuns) {}
+  constructor(
+    readonly root: string,
+    private readonly keep: number = RECOMMENDATION_POLICY.maxStoredRuns,
+    private readonly now: () => Date = () => new Date(),
+    private readonly maxAgeMs: number = RECOMMENDATION_POLICY.maxRunAgeMs,
+  ) {}
   private get runs() { return join(this.root, "runs"); }
 
   private async names(): Promise<string[]> {
@@ -66,8 +79,11 @@ export class RunStore {
 
   async list(): Promise<string[]> { return this.names(); }
 
+  /** Removes runs past the count cap and runs older than the age limit, always keeping the newest run. */
   private async prune(): Promise<void> {
     const names = await this.names();
-    await Promise.all(names.slice(0, Math.max(0, names.length - this.keep)).map((name) => rm(join(this.runs, name), { force: true })));
+    const cutoff = this.now().getTime() - this.maxAgeMs;
+    const stale = names.slice(0, -1).filter((name, index) => index < names.length - this.keep || startedAtOf(name) < cutoff);
+    await Promise.all(stale.map((name) => rm(join(this.runs, name), { force: true })));
   }
 }

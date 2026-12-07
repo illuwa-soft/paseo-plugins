@@ -10,9 +10,9 @@ function run(jobs: Record<string, unknown>[], finishedAt = "2026-12-07T00:00:00.
   return {
     schema: "near-market.board-run.v1", runId: "run-1", startedAt: "2026-12-06T23:59:00.000Z", finishedAt, caller: "agent-token",
     complete: true, partialReasons: [], contentHash: sha256(body), policyVersion: RECOMMENDATION_POLICY.version,
-    gateTableVersion: RECOMMENDATION_POLICY.gateTableVersion,
+    gateTableVersion: RECOMMENDATION_POLICY.gateTableVersion, costTableVersion: RECOMMENDATION_POLICY.costTableVersion, criteria: null,
     pages: [{ url: "https://market.near.ai/v1/jobs/board?sort=budget&limit=100&offset=0", query: { sort: "budget", limit: "100", offset: "0" },
-      offset: 0, status: 200, sha256: sha256(body), body, jobs: jobs.length, error: null, fetchedAt: finishedAt }],
+      offset: 0, status: 200, sha256: sha256(body), body, marketError: null, jobs: jobs.length, error: null, fetchedAt: finishedAt }],
   };
 }
 // The #65 cases share confirmed meaning judgments, so only the changed input decides the result.
@@ -20,7 +20,7 @@ const confirmed = (jobId: string): SemanticJudgment[] => (["paid_work", "eligibi
   ({ gateId, choice: "pass", source: "manual", confidence: null, reason: "가상 사례 공통 조건", evidenceHash: `e-${gateId}`, at: "2026-12-06T00:00:00Z" }));
 const one = (jobs: Record<string, unknown>[], judged = true) => {
   const id = String(jobs[0]?.jobId);
-  return evaluate({ run: run(jobs), criteria: null, inputs: { revision: null }, judgments: judged ? { [id]: confirmed(id) } : {}, policy: RECOMMENDATION_POLICY });
+  return evaluate({ run: run(jobs), evaluatedAt: "2026-12-07T00:00:00.000Z", criteria: null, inputs: { revision: null }, judgments: judged ? { [id]: confirmed(id) } : {}, policy: RECOMMENDATION_POLICY });
 };
 const gateOf = (row: Candidate | undefined, id: GateId) => row?.gateResults.find((entry) => entry.id === id);
 
@@ -67,6 +67,17 @@ describe("structured gates", () => {
     expect(gateOf(open, "paid_work")).toMatchObject({ status: "hold", source: "policy", reason: "의미 판정 필요: 실제 납품물과 작업 대가" });
     expect(gateOf(open, "delivery_terms")).toMatchObject({ status: "hold", reason: "의미 판정 필요: 납품·검수·지급 조건" });
   });
+  it("judges a deadline at the evaluation time, not at the run's collection time", () => {
+    const jobs = [job(9, { entriesCloseAt: "2026-12-07T06:00:00Z" })];
+    const at = (evaluatedAt: string) => gateOf(evaluate({ run: run(jobs), evaluatedAt, criteria: null, inputs: { revision: null }, judgments: {},
+      policy: RECOMMENDATION_POLICY }).candidates.public[0], "schedule_capacity")?.status;
+    // The run was collected at 00:00, before the deadline; reading it after the deadline excludes the job.
+    expect([at("2026-12-07T05:59:00.000Z"), at("2026-12-07T06:01:00.000Z")]).toEqual(["hold", "exclude"]);
+  });
+  it("names the policy's pass currency when it excludes another one", () => {
+    const row = one([job(13, { budgetToken: "NEAR" })]).candidates.public[0];
+    expect(gateOf(row, "currency")?.reason).toBe(`${RECOMMENDATION_POLICY.passCurrency}가 아닌 통화(NEAR): 순수령 계산으로 우회 불가`);
+  });
   it("puts private-agent and quote-only jobs apart from public candidates and counts only public ones", () => {
     const result = one([job(10), job(11, { isPrivate: true }), job(12, { invitedAgentId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", quoteState: "waiting" })], false);
     expect(result.candidates.public.map(({ jobId }) => jobId.slice(-2))).toEqual(["10"]);
@@ -79,7 +90,7 @@ describe("structured gates", () => {
 describe("reproduction", () => {
   it("gives the same output hash for the same inputs, and another for another judgment", () => {
     const jobs = [job(20), job(21, { budgetToken: "USD" }), job(22, { minBuilderVerification: "verified" })];
-    const input = { run: run(jobs), criteria: { revision: "r1", sha256: "c".repeat(64) }, inputs: { revision: null }, judgments: {}, policy: RECOMMENDATION_POLICY };
+    const input = { run: run(jobs), evaluatedAt: "2026-12-07T00:00:00.000Z", criteria: { revision: "r1", sha256: "c".repeat(64) }, inputs: { revision: null }, judgments: {}, policy: RECOMMENDATION_POLICY };
     const first = evaluate(input);
     const again = evaluate(structuredClone(input));
     expect(again.outputHash).toBe(first.outputHash);

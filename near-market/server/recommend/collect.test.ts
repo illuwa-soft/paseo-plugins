@@ -43,6 +43,13 @@ it("marks an HTTP error, a network error and an unparseable page partial, keepin
   const network = await collectBoard(new MarketClient(TOKEN, fakeMarket([page(0, 100), new TypeError("fetch failed")]).request));
   expect([network.partialReasons, network.pages[1]?.status, network.pages[1]?.url])
     .toEqual([["network_error"], null, "https://market.near.ai/v1/jobs/board?sort=budget&limit=100&offset=100"]);
+  // A non-200 body keeps only its error code and request id; free text and other fields are dropped.
+  const denied = await collectBoard(new MarketClient(TOKEN, fakeMarket([{ status: 403,
+    body: { error: { code: "forbidden", requestId: "req-1", message: "token aat_secret is not allowed" }, detail: "raw" } }]).request));
+  expect(denied.pages[0]).toMatchObject({ status: 403, body: null, sha256: null, marketError: { code: "forbidden", requestId: "req-1" } });
+  expect(JSON.stringify(denied)).not.toMatch(/aat_secret|not allowed|raw/);
+  const plain = await collectBoard(new MarketClient(TOKEN, fakeMarket([{ status: 502, body: "upstream says: something long" }]).request));
+  expect(plain.pages[0]?.marketError).toEqual({ code: null, requestId: null });
   const parse = await collectBoard(new MarketClient(TOKEN, fakeMarket([{ body: "<html>" }]).request));
   expect(parse.partialReasons).toEqual(["parse_error"]);
 });

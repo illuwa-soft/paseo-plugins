@@ -19,6 +19,10 @@ export const RECOMMENDATION_POLICY = {
   maxBoardPages: 50,
   /** Stored runs kept per profile; the oldest are removed past this. */
   maxStoredRuns: 96,
+  /** Runs older than this are removed, except the newest one, which stays on show (#69: 30 days). */
+  maxRunAgeMs: 30 * 24 * 60 * 60_000,
+  /** The cost table a run is evaluated with; operator cost inputs arrive in a later ticket. */
+  costTableVersion: "recommendation-v1.costs.1",
   /** The only budget token a candidate can pass on. */
   passCurrency: "USDC",
 } as const;
@@ -88,6 +92,7 @@ const pageMeta = z.object({
   offset: z.number().int(),
   status: z.number().int().nullable(),
   sha256: z.string().nullable(),
+  marketError: z.object({ code: z.string().nullable(), requestId: z.string().nullable() }).nullable(),
   jobs: z.number().int().nullable(),
   error: z.string().nullable(),
   fetchedAt: z.string(),
@@ -107,6 +112,8 @@ const runMeta = z.object({
   contentHash: z.string(),
   policyVersion: z.string(),
   gateTableVersion: z.string(),
+  costTableVersion: z.string(),
+  criteria: z.object({ revision: z.string(), sha256: z.string() }).nullable(),
   pages: z.array(pageMeta),
   jobs: z.number().int(),
 });

@@ -22,6 +22,8 @@ export interface OperatorInputs { revision: string | null }
 
 export interface EngineInput {
   run: BoardRun;
+  /** The evaluation clock: deadlines are judged against it, not against the run's collection time. */
+  evaluatedAt: string;
   criteria: { revision: string; sha256: string } | null;
   inputs: OperatorInputs;
   /** Judgments by jobId. */
@@ -82,7 +84,7 @@ function evaluateJob(job: BoardJob, list: SemanticJudgment[], at: number, policy
 
   if (token === null) gates.push(gate("currency", "hold", "structured", "통화(budgetToken) 없음", ["공고 통화 확인"]));
   else if (token === policy.passCurrency) gates.push(gate("currency", "pass", "structured", `${token}`));
-  else gates.push(gate("currency", "exclude", "structured", `USDC가 아닌 통화(${token}): 순수령 계산으로 우회 불가`));
+  else gates.push(gate("currency", "exclude", "structured", `${policy.passCurrency}가 아닌 통화(${token}): 순수령 계산으로 우회 불가`));
 
   const level = text(job, "minBuilderVerification");
   const verifiable = flag(job, "requiresVerifiable");
@@ -126,19 +128,19 @@ function evaluateJob(job: BoardJob, list: SemanticJudgment[], at: number, policy
 const order: Record<GateStatus, number> = { pass: 0, hold: 1, exclude: 2 };
 
 /**
- * recommendation-v1 as a pure function of its inputs. The run's finish time is the clock, so the
+ * recommendation-v1 as a pure function of its inputs. The clock is the given evaluation time, so the
  * same inputs always give the same output and the same outputHash.
  */
 export function evaluate(input: EngineInput): Evaluation {
-  const { run, criteria, inputs, judgments, policy } = input;
-  const at = Date.parse(run.finishedAt);
+  const { run, evaluatedAt, criteria, inputs, judgments, policy } = input;
+  const at = Date.parse(evaluatedAt);
   const rows = runJobs(run).map((job) => evaluateJob(job, judgments[job.jobId] ?? [], at, policy))
     .sort((a, b) => order[a.outcome] - order[b.outcome] || compare(a.jobId, b.jobId));
-  const inputHash = sha256(canonical({ run: { runId: run.runId, contentHash: run.contentHash, finishedAt: run.finishedAt }, criteria, inputs, judgments, policy }));
+  const inputHash = sha256(canonical({ run: { runId: run.runId, contentHash: run.contentHash, finishedAt: run.finishedAt }, evaluatedAt, criteria, inputs, judgments, policy }));
   const counts = { pass: 0, hold: 0, exclude: 0 };
   rows.filter((row) => row.visibility === "public").forEach((row) => { counts[row.outcome] += 1; });
   const body = {
-    policyVersion: policy.version, gateTableVersion: policy.gateTableVersion, criteria, inputHash, evaluatedAt: run.finishedAt, counts,
+    policyVersion: policy.version, gateTableVersion: policy.gateTableVersion, criteria, inputHash, evaluatedAt, counts,
     candidates: {
       public: rows.filter((row) => row.visibility === "public"),
       private: rows.filter((row) => row.visibility === "private"),

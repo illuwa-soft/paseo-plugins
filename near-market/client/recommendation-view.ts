@@ -1,4 +1,4 @@
-import type { Candidate, Evaluation, GateId, GateStatus, PartialReason, ProfileRecommendations, RunMeta, Visibility } from "../shared/recommendation";
+import { RECOMMENDATION_POLICY, type Candidate, type Evaluation, type GateId, type GateStatus, type PartialReason, type ProfileRecommendations, type RunMeta, type Visibility } from "../shared/recommendation";
 
 export type StatusColor = "statusSuccess" | "statusWarning" | "statusDanger";
 
@@ -54,13 +54,14 @@ function time(at: string): string {
   return Number.isNaN(parsed) ? at : new Date(parsed).toLocaleString("ko-KR");
 }
 
-/** The run's metadata as display lines: identity and time, collection result, versions. */
+/** The run's metadata as display lines: identity and time, collection result, hashes and versions. */
 export function runLines(run: RunMeta): string[] {
-  const failed = run.pages.filter((page) => page.status !== 200).map((page) => `offset ${page.offset}: ${page.status ?? "응답 없음"}`);
+  const failed = run.pages.filter((page) => page.status !== 200).map((page) => `offset ${page.offset}: ${page.status ?? "응답 없음"}${page.marketError?.code ? `(${page.marketError.code})` : ""}`);
   return [
     `run ${run.runId.slice(0, 8)} · 조회 ${time(run.startedAt)} ~ ${time(run.finishedAt)}`,
     `${partialLabel(run)} · GET ${run.pages.length}페이지 · 잡 ${run.jobs}건${failed.length ? ` · 실패 ${failed.join(", ")}` : ""}`,
     `원문 hash ${run.contentHash.slice(0, 12)} · 정책 ${run.policyVersion} · 판정표 ${run.gateTableVersion}`,
+    `비용표 ${run.costTableVersion} · 기준 ${run.criteria ? `${run.criteria.revision}(${run.criteria.sha256.slice(0, 12)})` : "스냅샷 없음"}`,
   ];
 }
 
@@ -98,5 +99,7 @@ export function sections(evaluation: Evaluation): Section[] {
     .map((key) => ({ key, title: `${visibilityTitles[key]} ${evaluation.candidates[key].length}`, color: null, rows: evaluation.candidates[key] }));
   return [...groups, ...apart];
 }
+
+export const EMPTY_RUN_NOTE = `아직 수집한 run이 없습니다. 활성 프로필은 ${RECOMMENDATION_POLICY.refreshMs / 60_000}분마다 보드를 수집합니다.`;
 
 export const RECOMMENDATION_NOTE = "추천은 조사 우선순위이며 입찰 승인이 아닙니다. 이 목록에서는 입찰하지 않습니다.";
