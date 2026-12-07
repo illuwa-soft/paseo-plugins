@@ -68,7 +68,8 @@ it("keeps the last bid list and its time as stale after a 5xx while the same pol
   await vi.waitFor(() => expect(poller.dashboard(config).bidScope).toMatchObject({ result: "unavailable", stale: true }));
   const after = poller.dashboard(config);
   expect(after).toMatchObject({ phase: "polling", connection: "connected", openBids: 1, bids: [{ id: "bid-1" }] });
-  expect(after.bidScope).toEqual({ scope: "agent", principal: "needs-check", handle: null, result: "unavailable", key: "ready", lastSuccessAt: succeededAt, stale: true });
+  // The kept list is not read with the key in this poll, so it is no evidence of identity.
+  expect(after.bidScope).toEqual({ scope: "agent", principal: "needs-check", handle: null, principalReason: "no-evidence", result: "unavailable", key: "ready", lastSuccessAt: succeededAt, stale: true });
   // The same poll still moved the assignment forward from the new listing.
   const state = JSON.parse(await readFile(join(home, "state.json"), "utf8"));
   expect(state.rows[id]).toMatchObject({ phase: "submitted", marketSubmittedAt: "2026-12-05T00:00:00Z" });

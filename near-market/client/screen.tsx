@@ -5,7 +5,7 @@ import { Icon } from "@getpaseo/plugin/client/react-native";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { MYSELF_BIDS_URL, openMarketWorkspace, queryProfiles, readDashboard, startRework, type JobStatus, type ProfileStatus } from "../shared/contracts";
-import { BID_TEXT, bidFilterMatches, countsLine, emptyText, myselfArea, readAlerts, rowPrincipal, scopeBadge, type BidFilter } from "./bid-scope";
+import { BID_TEXT, bidFilterMatches, countsLine, emptyText, myselfArea, principalNote, readAlerts, rowPrincipal, scopeBadge, type BidFilter } from "./bid-scope";
 import { phaseLabel } from "./status";
 
 type Colors = PluginSurfaceProps["theme"]["colors"];
@@ -117,8 +117,10 @@ function JobRow({ job, colors, compact, session, market, rework, restarting, pri
 /** The bid tab's scope header: whose bids, what is left out, and how fresh the list is. */
 function bidScopeHeader(profile: ProfileStatus, colors: Colors, openMyself: () => void) {
   const badge = scopeBadge(profile.bidScope);
+  const note = principalNote(profile.bidScope);
   return <View style={{ gap: 6 }}>
     <Text accessibilityRole="header" style={{ color: colors[badge.tone], fontSize: 18, fontWeight: "700" }}>{badge.text}</Text>
+    {note && <Text style={{ color: colors[note.tone], fontSize: 13, lineHeight: 20 }}>{note.text}</Text>}
     <Metadata colors={colors}>{BID_TEXT.notice}</Metadata>
     {readAlerts(profile.bidScope).map((line) =>
       <Text key={line.text} accessibilityRole="alert" style={{ color: colors[line.tone], fontSize: 13, lineHeight: 20 }}>{line.text}</Text>)}

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { JobStatus } from "../shared/contracts";
 import { MAX_REWORK_ROUNDS } from "./assignment";
+import { bidPrincipal } from "./binding";
 import type { Assignment, Bids } from "./market-client";
 import type { Row, State } from "./state";
 
@@ -82,8 +83,11 @@ function assignedJob(item: Assignment, bid: Bid | undefined, state: State): JobS
 function bidKey(bid: Bid): string | undefined { return bid.jobId; }
 const open = (bid: Bid) => bid.status === "pending";
 
-/** Projects assignments and bids; a null bid list means no bid read has succeeded yet. */
-export function projectJobs(items: Assignment[], bids: Bids | null, state: State) {
+/**
+ * Projects assignments and bids; a null bid list means no bid read has succeeded yet. A bid row is
+ * agent-verified only when its bidder is the key's verified agent id.
+ */
+export function projectJobs(items: Assignment[], bids: Bids | null, state: State, verifiedAgentId: string | null = null) {
   const parsed = (bids?.bids ?? []).flatMap((raw) => {
     const bid = bidSchema.safeParse(raw).data;
     return bid ? [bid] : [];
@@ -123,8 +127,7 @@ export function projectJobs(items: Assignment[], bids: Bids | null, state: State
       state: bid.status ?? "bid", group: bid.status === "pending" ? "progress" : "finished",
       round: null, changes: 0, testRun: false, autoAcceptAt: null, agentId: null,
       workspaceId: null, canRework: false, history,
-      // The list comes from the agent key's own endpoint, but which agent that is stays unchecked here.
-      principal: bid.bidderAgentId ? "agent-unverified" : "unknown",
+      principal: bidPrincipal(bid.bidderAgentId, verifiedAgentId),
     }];
   }).sort((a, b) => (b.bid?.at ?? 0) - (a.bid?.at ?? 0));
   const counted = parsed.filter(open).length;

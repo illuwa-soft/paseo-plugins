@@ -18,7 +18,7 @@ function elements(node: unknown): ReactElement<Props>[] {
   if (!isValidElement<Props>(node)) return [];
   return [node, ...elements(node.props.children)];
 }
-const okScope: BidScope = { scope: "agent", principal: "needs-check", handle: null, result: "ok", key: "ready", lastSuccessAt: 1, stale: false };
+const okScope: BidScope = { scope: "agent", principal: "needs-check", handle: null, principalReason: null, result: "ok", key: "ready", lastSuccessAt: 1, stale: false };
 /** The strings drawn directly by each element, joined per element. */
 function texts(nodes: ReactElement<Props>[]): string[] {
   return nodes.map(({ props }) => (Array.isArray(props.children) ? props.children : [props.children])
@@ -191,4 +191,25 @@ it("switches the badge, totals, filter counts and open count to the selected pro
   expect(shown).toContain("연결 안 됨 — Bitwarden 금고가 잠겨 있습니다.");
   expect(shown).toContain("에이전트 입찰 · 명의 확인 필요");
   expect(after.filter(({ props }) => props.job && !props.job.assignmentId)).toHaveLength(0);
+});
+
+it("shows the verified handle on the badge and rows, and the needs-check reason after switching profiles", () => {
+  const host = "binding-host";
+  const verified: BidScope = { ...okScope, principal: "verified", handle: "alpha" };
+  const profiles = [
+    { handle: "alpha", bidScope: verified, bids: [{ ...bidRow("a", "pending"), principal: "agent-verified" as const }], openBids: 1 },
+    { handle: "beta", bidScope: { ...okScope, principalReason: "handle-only" as const }, bids: [bidRow("b", "pending"), bidRow("c", "pending")], openBids: 2 },
+  ];
+  const before = bidScreen(profiles, host);
+  expect(texts(before)).toContain("에이전트 입찰 · @alpha");
+  expect(texts(before).some((text) => text.startsWith("명의 확인 필요 — "))).toBe(false);
+  expect(before.find(({ props }) => props.job?.id === "a")?.props.principal).toBe("에이전트 · @alpha");
+  before.find(({ props }) => props.profile?.handle === "beta")?.props.onSelect?.();
+  const after = bidScreen(profiles, host);
+  const shown = texts(after);
+  expect(shown).toContain("에이전트 입찰 · 명의 확인 필요");
+  expect(shown).toContain("명의 확인 필요 — 공개 프로필의 handle만 일치하고 에이전트 ID는 일치하지 않습니다.");
+  expect(shown).toContain("합계 2 · 진행 중 2 · 낙찰 실패 0 · 대기 2");
+  expect(shown).not.toContain("에이전트 입찰 · @alpha");
+  expect(after.find(({ props }) => props.job?.id === "b")?.props.principal).toBe("에이전트 · 명의 확인 필요");
 });

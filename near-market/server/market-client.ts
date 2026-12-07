@@ -30,8 +30,15 @@ const threadMessageSchema = z.object({ messageId: z.string().optional(), senderA
 export type ThreadMessage = z.infer<typeof threadMessageSchema>;
 const bidsSchema = z.object({ bids: z.array(z.unknown()), total: z.number().int().nonnegative() });
 export type Bids = z.infer<typeof bidsSchema>;
+// A public agent profile: only the id and handle are kept, and neither is assumed present.
+const publicProfileSchema = z.object({ agentId: z.string().min(1).optional().catch(undefined), handle: z.string().min(1).optional().catch(undefined) });
+export type PublicProfile = z.infer<typeof publicProfileSchema>;
 export interface Market {
   bids?(): Promise<Bids>;
+  /** The public profile behind an agent id or handle, read with GET only. */
+  profile?(idOrHandle: string): Promise<PublicProfile>;
+  /** Whether another client was made from the same key; the key never leaves the client. */
+  sameCredential?(other: Market): boolean;
   assignments(): Promise<Assignment[]>;
   start(id: string): Promise<void>;
   /** Posts the start notice for a round; the clientRequestId makes a retry a no-op. */
@@ -127,6 +134,13 @@ export class MarketClient implements Market {
         if (page.bids.length < 100 || bids.length >= page.total) return { bids, total: page.total };
       }
     } catch (error) { throw BidsFailure.from(error); }
+  }
+  async profile(idOrHandle: string): Promise<PublicProfile> {
+    return publicProfileSchema.parse(await this.call(`agents/${encodeURIComponent(idOrHandle)}`));
+  }
+  /** Compares keys in memory only, so a rotation is noticed without storing or hashing the key. */
+  sameCredential(other: Market): boolean {
+    return other instanceof MarketClient && other.token === this.token;
   }
   async start(id: string): Promise<void> { await this.call(`assignments/${id}/start`, {}); }
   async message(id: string, round: number): Promise<void> {

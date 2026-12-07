@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { BidScope, JobStatus } from "../shared/contracts";
-import { BID_TEXT, bidCounts, emptyText, myselfArea, readAlerts, rowPrincipal, scopeBadge } from "./bid-scope";
+import { BID_TEXT, bidCounts, emptyText, myselfArea, principalNote, readAlerts, rowPrincipal, scopeBadge } from "./bid-scope";
 
-const scope: BidScope = { scope: "agent", principal: "needs-check", handle: null, result: "ok", key: "ready", lastSuccessAt: 10, stale: false };
+const scope: BidScope = { scope: "agent", principal: "needs-check", handle: null, principalReason: null, result: "ok", key: "ready", lastSuccessAt: 10, stale: false };
 const bid = (state: string, result: JobStatus["result"] = null) => ({ state, result }) as JobStatus;
 
 describe("bid scope texts", () => {
@@ -61,5 +61,29 @@ describe("empty and count texts", () => {
     expect(bidCounts({ bids, openBids: 1, bidScope: scope })).toEqual({ total: "3", progress: "1", lost: "1", open: "1" });
     expect(bidCounts({ bids: [], openBids: 0, bidScope: scope })).toEqual({ total: "0", progress: "0", lost: "0", open: "0" });
     expect(bidCounts({ bids: [], openBids: null, bidScope: { ...scope, lastSuccessAt: null } })).toEqual({ total: "—", progress: "—", lost: "—", open: "—" });
+  });
+});
+
+describe("identity check reasons", () => {
+  it.each([
+    ["no-evidence", "명의 확인 필요 — 이 키로 읽은 배정·입찰 기록에 에이전트 ID가 없습니다."],
+    ["evidence-mismatch", "명의 확인 필요 — 이 키의 기록과 공개 프로필이 서로 다른 에이전트를 가리킵니다."],
+    ["handle-only", "명의 확인 필요 — 공개 프로필의 handle만 일치하고 에이전트 ID는 일치하지 않습니다."],
+    ["profile-unavailable", "명의 확인 필요 — 공개 프로필을 읽지 못했습니다."],
+    ["key-rotated", "명의 확인 필요 — 키가 바뀌어 명의를 다시 확인해야 합니다."],
+  ] as const)("words %s under the needs-check badge", (reason, text) => {
+    const needs = { ...scope, principalReason: reason };
+    expect(principalNote(needs)).toEqual({ text, tone: "statusWarning" });
+    expect(scopeBadge(needs).text).toBe("에이전트 입찰 · 명의 확인 필요");
+  });
+  it("says nothing before the first check or once verified", () => {
+    expect(principalNote(scope)).toBeNull();
+    expect(principalNote({ ...scope, principal: "verified", handle: "illuwa-soft", principalReason: null })).toBeNull();
+  });
+  it("shows a verified handle on rows only for agent-verified rows", () => {
+    const verified: BidScope = { ...scope, principal: "verified", handle: "illuwa-soft" };
+    expect(rowPrincipal("agent-verified", verified)).toBe("에이전트 · @illuwa-soft");
+    expect(rowPrincipal("agent-unverified", verified)).toBe("에이전트 · 명의 확인 필요");
+    expect(rowPrincipal("unknown", verified)).toBe("명의 미확인");
   });
 });

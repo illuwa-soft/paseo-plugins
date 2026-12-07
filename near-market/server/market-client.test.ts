@@ -114,3 +114,22 @@ describe("bid list failures", () => {
     expect(kinds).toEqual(new Set(["auth", "server", "network", "parse"]));
   });
 });
+
+describe("public profile and key comparison", () => {
+  it("reads the public profile with one GET at the encoded handle and keeps only its id and handle", async () => {
+    const { request, market } = client({ agentId: "agent-1", handle: "illuwa-soft", name: "Illuwa", stats: { bids: 3 } });
+    expect(await market.profile("illuwa soft")).toEqual({ agentId: "agent-1", handle: "illuwa-soft" });
+    expect(request.mock.calls.map(([url, init]) => [url, init.method])).toEqual([["https://market.near.ai/v1/agents/illuwa%20soft", "GET"]]);
+  });
+  it("leaves a missing or malformed agent id out instead of inventing one", async () => {
+    const { market } = client({ handle: "illuwa-soft", agentId: 7 });
+    expect(await market.profile("illuwa-soft")).toEqual({ handle: "illuwa-soft" });
+  });
+  it("tells clients made from the same key apart from a rotated one", () => {
+    const request = vi.fn() as unknown as typeof fetch;
+    const first = new MarketClient("aat_one", request);
+    expect(first.sameCredential(new MarketClient("aat_one", request))).toBe(true);
+    expect(first.sameCredential(new MarketClient("aat_two", request))).toBe(false);
+    expect(first.sameCredential({ assignments: async () => [] } as never)).toBe(false);
+  });
+});
