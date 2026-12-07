@@ -4,13 +4,13 @@ import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { saveInputs } from "../shared/economics";
 import { readRecommendations, type Candidate, type Recommendations as Data } from "../shared/recommendation";
 import { readResearchBudget, saveResearchBudget, startResearch } from "../shared/research";
-import { readResearchStatus } from "../shared/research-status";
+import { readResearchStatus, resumeResearch, type ResearchStatusOutput } from "../shared/research-status";
 import { Recommendations } from "./recommendations";
 
-const mocks = vi.hoisted(() => ({ data: undefined as Data | undefined, states: [] as unknown[], contracts: [] as unknown[], read: vi.fn() }));
+const mocks = vi.hoisted(() => ({ data: undefined as Data | undefined, research: undefined as ResearchStatusOutput | undefined, states: [] as unknown[], contracts: [] as unknown[], read: vi.fn() }));
 vi.mock("react", async (original) => ({ ...await original<typeof import("react")>(), useState: (initial: unknown) => [mocks.states.length > 0 ? mocks.states.shift() : typeof initial === "function" ? (initial as () => unknown)() : initial, vi.fn()] }));
 vi.mock("@getpaseo/plugin/client", () => ({ useRpc: (contract: unknown) => { mocks.contracts.push(contract); return mocks.read; } }));
-vi.mock("@tanstack/react-query", () => ({ useQuery: () => ({ data: mocks.data, refetch: vi.fn() }) }));
+vi.mock("@tanstack/react-query", () => ({ useQuery: ({ queryKey }: { queryKey: string[] }) => ({ data: queryKey.includes("research-status") ? mocks.research : mocks.data, refetch: vi.fn() }) }));
 vi.mock("react-native", () => ({ Text: "Text", View: "View", Pressable: "Pressable" }));
 vi.mock("@getpaseo/plugin/client/ui", () => ({ SettingsAction: "SettingsAction", SettingsCard: "SettingsCard", SettingsInput: "SettingsInput", SettingsSelect: "SettingsSelect", SettingsSwitch: "SettingsSwitch" }));
 
@@ -50,6 +50,13 @@ it("shows run metadata, partial state and gate reasons, with no bid action anywh
       ], private: [], quote: [] } },
   }] };
   // useState order in the component: expanded row, opened sections, message.
+  // The expanded row has a failed research, so its detail offers the explicit resume.
+  mocks.research = { status: "ok", policy: { wallClockMinutes: 120, checkpointMinutes: 60, extendable: false, maxResultBytes: 262_144 }, entries: [{
+    claimKey: "c".repeat(64), jobId: "hold-1", bundleHash: "b".repeat(64), state: "failed", reason: "start_failed", attemptId: "a".repeat(32), attemptNumber: 1, agentId: null,
+    startedAt: "2026-12-07T00:00:00.000Z", checkpointDueAt: "2026-12-07T01:00:00.000Z", deadlineAt: "2026-12-07T02:00:00.000Z", checkpoint: null,
+    cost: { capUSDC: "3", incurredUSDC: "0", reservedUSDC: "0", remainingUSDC: "3", estimated: false },
+    attempts: [{ attemptId: "a".repeat(32), number: 1, state: "failed", agentId: null, startedAt: "2026-12-07T00:00:00.000Z", reservedUSDC: "3", incurredUSDC: "0", estimated: false, minutesUsed: null }],
+    result: null, rejection: null, canResume: true }] };
   mocks.states = ["hold-1", ["public:pass", "public:hold", "public:exclude"], null];
   const tree = elements(Recommendations({ handle: "illuwa-soft", hostId: "host", colors: {} as PluginSurfaceProps["theme"]["colors"] }));
   const all = text(tree.filter((element) => element.type === "Text"));
@@ -63,8 +70,9 @@ it("shows run metadata, partial state and gate reasons, with no bid action anywh
   const pressables = tree.filter((element) => element.type === "Pressable").map((element) => text(element.props.children));
   expect(pressables.length).toBeGreaterThan(0);
   expect(pressables.filter((label) => /입찰|제출|bid/i.test(label))).toEqual([]);
-  // The list reaches the daemon through the read-only recommendations RPC, the inputs save, the research hand-off and its status read; none calls the market.
-  expect(new Set(mocks.contracts)).toEqual(new Set([readRecommendations, saveInputs, startResearch, readResearchBudget, saveResearchBudget, readResearchStatus]));
+  // The list reaches the daemon through the read-only recommendations RPC, the inputs save, the research hand-off, its status read and the explicit resume; none calls the market.
+  expect(new Set(mocks.contracts)).toEqual(new Set([readRecommendations, saveInputs, startResearch, readResearchBudget, saveResearchBudget, readResearchStatus, resumeResearch]));
+  expect(pressables.filter((label) => label === "조사 재개")).toHaveLength(1);
   // A hold row offers research; the excluded row does not.
   expect(pressables.filter((label) => label === "조사 맡기기")).toHaveLength(1);
   // No action of the inputs editor bids either.

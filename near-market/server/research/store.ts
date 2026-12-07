@@ -1,4 +1,4 @@
-import { link, mkdir, open, readdir, readFile, rename, rm } from "node:fs/promises";
+import { link, mkdir, open, readdir, readFile, rename, rm, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -159,10 +159,22 @@ export class ClaimStore {
   async takeAttempt(claimKey: string, number: number): Promise<boolean> {
     const marker = { claimKey, attemptNumber: number, at: this.now().toISOString() };
     return staged(this.directory, JSON.stringify(marker), async (temporary) => {
-      try { await link(temporary, join(this.directory, `${claimKey}.attempt-${number}.lock`)); return true; }
+      try { await link(temporary, this.attemptMarker(claimKey, number)); return true; }
       catch (error) { if (isCode(error, "EEXIST")) return false; throw error; }
     });
   }
+
+  /**
+   * Removes an attempt marker whose resume never recorded its attempt (a crash or a failed write
+   * between the two), so the attempt can be taken again. Only the caller that checked the claim
+   * still holds the previous attempt and that no resume is in flight may call it.
+   */
+  async releaseAttempt(claimKey: string, number: number): Promise<void> {
+    try { await unlink(this.attemptMarker(claimKey, number)); }
+    catch (error) { if (!isCode(error, "ENOENT")) throw error; }
+  }
+
+  private attemptMarker(claimKey: string, number: number) { return join(this.directory, `${claimKey}.attempt-${number}.lock`); }
 }
 
 const budgetSchema = z.object({ remainingPreAwardBudget: nonNegativeDecimal.nullable(), updatedAt: z.string().nullable() });

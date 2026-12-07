@@ -57,23 +57,39 @@ export function stateOf(observed: Pick<Observed, "claim" | "registered" | "check
 /**
  * The current attempt's share of the cost. A result or a running checkpoint states what was metered.
  * An attempt that ended without a result counts its whole reservation, since what it spent is not
- * known; one that never got an agent ran no metered work and counts nothing.
+ * known: a start cut off before it was confirmed may already have created an agent. Only a start the
+ * executor refused outright (start_failed) ran no metered work and counts nothing.
  */
-export function attemptCost(observed: Pick<Observed, "claim" | "registered" | "checkpoint">, state: ResearchState): { incurredUSDC: string; openUSDC: string; estimated: boolean } {
+export function attemptCost(observed: Pick<Observed, "claim" | "registered" | "checkpoint">, state: ResearchState, reason: StateReason | null): { incurredUSDC: string; openUSDC: string; estimated: boolean } {
   const reserved = observed.claim.cost.reservedUSDC;
   if (observed.registered) return { incurredUSDC: observed.registered.result.cost.incurred, openUSDC: ZERO, estimated: false };
   if (state === "interrupted" || state === "failed") {
-    return observed.claim.agentId === null ? { incurredUSDC: ZERO, openUSDC: ZERO, estimated: false } : { incurredUSDC: reserved, openUSDC: ZERO, estimated: true };
+    return reason === "start_failed" ? { incurredUSDC: ZERO, openUSDC: ZERO, estimated: false } : { incurredUSDC: reserved, openUSDC: ZERO, estimated: true };
   }
   const metered = observed.checkpoint?.cost.incurred ?? ZERO;
   return { incurredUSDC: metered, openUSDC: max(subtractDecimal(reserved, metered), ZERO), estimated: false };
+}
+
+/**
+ * When an ended attempt stops counting against the wall-clock limit: a failed start when it was
+ * recorded, an interrupted attempt now, both never past the attempt's hard stop.
+ */
+function endedAt(state: ResearchState, claim: Claim, now: Date): string {
+  const end = state === "failed" ? Date.parse(claim.updatedAt) : now.getTime();
+  return new Date(Math.min(end, Date.parse(attemptWindow(claim).deadlineAt))).toISOString();
+}
+
+/** The wall-clock minutes an ended attempt counts, rounded up and never more than the limit has left. */
+function endedMinutes(state: ResearchState, claim: Claim, now: Date): number {
+  const left = RESEARCH_POLICY.wallClockMinutes - minutesUsed(claim.previous);
+  return Math.min(left, Math.max(0, Math.ceil((Date.parse(endedAt(state, claim, now)) - Date.parse(claim.attemptStartedAt)) / MINUTE)));
 }
 
 /** Builds the status entry of one claim from what was read; a pure function of its input. */
 export function statusOf(observed: Observed): ResearchStatusEntry {
   const { claim, registered } = observed;
   const { state, reason } = stateOf(observed);
-  const current = attemptCost(observed, state);
+  const current = attemptCost(observed, state, reason);
   const window = attemptWindow(claim);
   const previousIncurred = sumDecimal(claim.previous.map((attempt) => attempt.incurredUSDC));
   const incurredUSDC = addDecimal(previousIncurred, current.incurredUSDC);
@@ -111,7 +127,10 @@ export function statusOf(observed: Observed): ResearchStatusEntry {
       netLow: result.netLow, netBase: result.netBase, netHigh: result.netHigh,
     } : null,
     rejection: registered ? null : observed.rejection,
-    canResume: state === "interrupted" || state === "failed",
+    // Only an ended attempt resumes, and only while both limits leave something for the next one.
+    canResume: (state === "interrupted" || state === "failed")
+      && compareDecimal(subtractDecimal(capUSDC, incurredUSDC), ZERO) > 0
+      && minutesUsed(claim.previous) + endedMinutes(state, claim, observed.now) < RESEARCH_POLICY.wallClockMinutes,
   };
 }
 
@@ -122,14 +141,9 @@ export function statusOf(observed: Observed): ResearchStatusEntry {
 export function supersede(entry: ResearchStatusEntry, claim: Claim, now: Date): PastAttempt {
   if (entry.state !== "interrupted" && entry.state !== "failed") throw new Error(`not_resumable:${entry.state}`);
   const current = entry.attempts[entry.attempts.length - 1]!;
-  // A failed start ended when it was recorded; an interrupted attempt may have run until now or its hard stop.
-  const end = entry.state === "failed" ? Date.parse(claim.updatedAt) : now.getTime();
-  const endedAt = new Date(Math.min(end, Date.parse(entry.deadlineAt))).toISOString();
-  const left = RESEARCH_POLICY.wallClockMinutes - minutesUsed(claim.previous);
-  const minutes = Math.min(left, Math.max(0, Math.ceil((Date.parse(endedAt) - Date.parse(claim.attemptStartedAt)) / MINUTE)));
   return {
     attemptId: claim.attemptId, number: claim.attemptNumber, state: entry.state, reason: entry.reason, agentId: claim.agentId,
-    startedAt: claim.attemptStartedAt, endedAt, reservedUSDC: claim.cost.reservedUSDC,
-    incurredUSDC: current.incurredUSDC, estimated: current.estimated, minutesUsed: minutes,
+    startedAt: claim.attemptStartedAt, endedAt: endedAt(entry.state, claim, now), reservedUSDC: claim.cost.reservedUSDC,
+    incurredUSDC: current.incurredUSDC, estimated: current.estimated, minutesUsed: endedMinutes(entry.state, claim, now),
   };
 }

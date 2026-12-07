@@ -1,4 +1,4 @@
-import { displayDecimal } from "../shared/decimal";
+import { compareDecimal, displayDecimal } from "../shared/decimal";
 import type { ResearchState } from "../shared/research";
 import type {
   CheckpointChoice, RejectionCode, ResearchResumeResult, ResearchStatusEntry, ResearchStatusOutput, ResultStatus, StateReason,
@@ -137,6 +137,7 @@ const rejections: Record<RejectionCode, string> = {
   schema_violation: "schema 위반",
   request_mismatch: "requestId 불일치",
   attempt_mismatch: "attemptId 불일치",
+  stale_previous_attempt: "이전 시도 파일",
   input_hash_mismatch: "inputHash 불일치",
   hash_mismatch: "hash 불일치",
 };
@@ -147,11 +148,18 @@ export function statusLines(entry: ResearchStatusEntry, now: Date): Line[] {
   const lines: Line[] = [{ text: `시도 ${entry.attemptNumber} · attempt ${entry.attemptId.slice(0, 8)} · 시작 ${minute(entry.startedAt)} · bundle ${entry.bundleHash.slice(0, 12)}`, tone: "foregroundMuted" }];
   lines.push(...checkpointLines(entry, now));
   lines.push(...costLines(entry));
-  if (entry.rejection) {
+  if (entry.rejection?.code === "stale_previous_attempt") {
+    // A file an earlier attempt left is expected until the new attempt writes its own; it is not a fault.
+    lines.push({ text: `${entry.rejection.detail} (${entry.rejection.file})`, tone: "foregroundMuted" });
+  } else if (entry.rejection) {
     lines.push({ text: `결과 등록 거절: ${rejectionLabel(entry.rejection.code)} — ${entry.rejection.detail} (${entry.rejection.file}, ${minute(entry.rejection.at)})`, tone: "statusDanger" });
   }
   if (entry.result) lines.push(...resultLines(entry.result));
   if (entry.canResume) lines.push({ text: "다시 시작하려면 '조사 재개'를 누르세요. 새 attemptId로 시작하고 비용은 누적됩니다.", tone: "foregroundMuted" });
+  else if (entry.state === "interrupted" || entry.state === "failed") {
+    const limit = compareDecimal(entry.cost.remainingUSDC, "0") <= 0 ? "비용" : "시간";
+    lines.push({ text: `상한 소진, 재개 불가 (${limit} 한도, 연장 없음)`, tone: "statusDanger" });
+  }
   return lines;
 }
 

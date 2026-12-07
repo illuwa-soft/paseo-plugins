@@ -3,8 +3,11 @@ import type { z } from "zod";
 import { RESULT_POLICY, researchCheckpoint, researchResult, type RejectionCode, type ResearchCheckpoint, type ResearchResult } from "../../shared/research-status";
 import { canonical, sha256 } from "../recommend/canonical";
 
-/** What a returned file must answer to: the claim's request, the attempt it ran as and the bundle it ran on. */
-export interface Expected { requestId: string; attemptId: string; inputHash: string }
+/**
+ * What a returned file must answer to: the claim's request, the attempt it ran as and the bundle it
+ * ran on. The earlier attempts tell a file one of them left apart from a file of no attempt at all.
+ */
+export interface Expected { requestId: string; attemptId: string; inputHash: string; previous: readonly { attemptId: string; number: number }[] }
 
 export type Verified<T> = { ok: true; value: T } | { ok: false; code: RejectionCode; detail: string } | { ok: false; code: "absent" };
 
@@ -59,7 +62,13 @@ async function verify<T extends { requestId: string; attemptId: string; inputHas
   }
   const value = parsed.data;
   if (value.requestId !== expected.requestId) return { ok: false, code: "request_mismatch", detail: "requestId가 claim과 다름" };
-  if (value.attemptId !== expected.attemptId) return { ok: false, code: "attempt_mismatch", detail: `attemptId ${value.attemptId.slice(0, 12)}는 현재 시도가 아님` };
+  if (value.attemptId !== expected.attemptId) {
+    // The detail names only what the server knows, so it neither quotes the file nor changes between polls.
+    const earlier = expected.previous.find((attempt) => attempt.attemptId === value.attemptId);
+    return earlier
+      ? { ok: false, code: "stale_previous_attempt", detail: `이전 시도 ${earlier.number}의 파일 — 현재 시도 결과 아님` }
+      : { ok: false, code: "attempt_mismatch", detail: "attemptId가 현재 시도와 다름" };
+  }
   if (value.inputHash !== expected.inputHash) return { ok: false, code: "input_hash_mismatch", detail: "inputHash가 bundleHash와 다름" };
   if (resultHashOf(json as Record<string, unknown>) !== value.resultHash) return { ok: false, code: "hash_mismatch", detail: "resultHash가 내용의 SHA-256과 다름" };
   return { ok: true, value };

@@ -76,7 +76,8 @@ export function researchService(deps: ResearchDeps) {
   async function observe(handle: string, claim: Claim): Promise<ResearchStatusEntry> {
     const directory = root(handle);
     const results = new ResultStore(directory, now);
-    const expected = { requestId: claim.claimKey, attemptId: claim.attemptId, inputHash: claim.bundleHash };
+    const expected = { requestId: claim.claimKey, attemptId: claim.attemptId, inputHash: claim.bundleHash,
+      previous: claim.previous.map((attempt) => ({ attemptId: attempt.attemptId, number: attempt.number })) };
     const returned = join(directory, "results", claim.claimKey);
     let registered = await results.registered(claim.claimKey, claim.attemptId);
     let checkpoint = null;
@@ -209,11 +210,13 @@ export function researchService(deps: ResearchDeps) {
     const before = await new ResultStore(directory, now).registered(claim.claimKey, claim.attemptId);
     const entry = await observe(input.handle, claim);
     if (entry.state === "result" && !before) return { status: "registered", entry };
-    if (!entry.canResume) return { status: "not_resumable", entry };
+    if (entry.state !== "interrupted" && entry.state !== "failed") return { status: "not_resumable", entry };
 
     const past = supersede(entry, claim, now());
     if (minutesUsed([...claim.previous, past]) >= RESEARCH_POLICY.wallClockMinutes) return { status: "limit_reached", limit: "time", entry };
-    const remaining = subtractDecimal(entry.cost.capUSDC, entry.cost.incurredUSDC);
+    // The cap is worked out again from today's A and budget; a resume never gets more than the first attempt's cap.
+    const capUSDC = await resumeCap(input.handle, claim);
+    const remaining = subtractDecimal(capUSDC, entry.cost.incurredUSDC);
     if (compareDecimal(remaining, ZERO) <= 0) return { status: "limit_reached", limit: "cost", entry };
 
     const executor = executorOf(host);
@@ -222,18 +225,39 @@ export function researchService(deps: ResearchDeps) {
     const bundle = await new BundleStore(directory).read(claim.bundleHash);
 
     const number = claim.attemptNumber + 1;
+    const key = flightKey(input.handle, claim.claimKey);
     return flying(input.handle, claim.claimKey, async () => {
       if (!await claims.takeAttempt(claim.claimKey, number)) {
         const current = await claims.read(claim.claimKey);
-        return { status: "existing", entry: await observe(input.handle, current ?? claim) };
+        // A marker whose attempt never reached the claim, with no other resume running here, was left by a
+        // resume cut off between the two writes. It is released and taken once more; anything else is a resume
+        // that is already under way or done.
+        const orphaned = current !== null && current.attemptNumber === claim.attemptNumber && (inFlight.get(key) ?? 0) <= 1;
+        if (orphaned) await claims.releaseAttempt(claim.claimKey, number);
+        if (!orphaned || !await claims.takeAttempt(claim.claimKey, number)) {
+          return { status: "existing", entry: await observe(input.handle, current ?? claim) };
+        }
       }
       const next = await claims.update(claim, {
         previous: [...claim.previous, past], attemptNumber: number, attemptId: attemptIdOf(claim.claimKey, number), attemptStartedAt: now().toISOString(),
-        state: "starting", agentId: null, error: null, cost: costOf(entry.cost.capUSDC, entry.cost.incurredUSDC, remaining),
+        state: "starting", agentId: null, error: null, cost: costOf(capUSDC, entry.cost.incurredUSDC, remaining),
       });
       const launched = await launch(input.handle, next, bundle, executor);
       return { status: "resumed", entry: await observe(input.handle, launched) };
     });
+  }
+
+  /**
+   * The cap a resume may use: the smaller of the first attempt's cap and min(5, A×0.10, remaining
+   * pre-award budget) from today's inputs. A missing A or budget leaves nothing to spend.
+   */
+  async function resumeCap(handle: string, claim: Claim): Promise<string> {
+    const profile = await deps.recommendations(handle);
+    const amount = profile?.inputs?.jobs[claim.key.jobId]?.amount ?? null;
+    const budget = (await new BudgetStore(root(handle), now).read()).remainingPreAwardBudget;
+    if (amount === null || budget === null) return ZERO;
+    const today = researchCostCap({ amount, remainingPreAwardBudget: budget });
+    return compareDecimal(today, claim.cost.capUSDC) < 0 ? today : claim.cost.capUSDC;
   }
 
   return {

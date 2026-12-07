@@ -134,7 +134,7 @@ export type ResearchCheckpoint = z.infer<typeof researchCheckpoint>;
 
 /** Why a returned file was not registered. */
 export const rejectionCodes = ["unreadable", "not_regular_file", "too_large", "invalid_json", "schema_violation", "request_mismatch",
-  "attempt_mismatch", "input_hash_mismatch", "hash_mismatch"] as const;
+  "attempt_mismatch", "stale_previous_attempt", "input_hash_mismatch", "hash_mismatch"] as const;
 export type RejectionCode = typeof rejectionCodes[number];
 
 export const stateReasons = ["start_failed", "start_unconfirmed", "time_limit_reached"] as const;
@@ -206,7 +206,7 @@ export type ResearchStatusOutput = z.infer<typeof statusOutput>;
  * returned results, never starts, resumes or calls an executor, and makes no market call.
  */
 export const readResearchStatus = defineRpc({
-  name: "market.research.status",
+  name: "market.research.status.read",
   input: z.object({ handle: z.string(), jobId: z.string().min(1).optional() }),
   output: statusOutput,
 });

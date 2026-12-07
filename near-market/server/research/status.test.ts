@@ -231,7 +231,8 @@ describe("states", () => {
       clock.at = T0 + minutes(120);
       for (const instance of [service, restart(), restart()]) {
         for (let poll = 0; poll < 3; poll += 1) {
-          expect(await entry(instance)).toMatchObject({ state: "interrupted", reason: "time_limit_reached", canResume: true,
+          // Both limits are used up, so the screen offers no resume.
+          expect(await entry(instance)).toMatchObject({ state: "interrupted", reason: "time_limit_reached", canResume: false,
             cost: { incurredUSDC: "3", reservedUSDC: "0", remainingUSDC: "0", estimated: true } });
         }
         expect(await instance.start({ handle, jobId }, host)).toMatchObject({ status: "existing", state: "interrupted" });
@@ -256,7 +257,11 @@ describe("states", () => {
       await claims.update(claim, { state: "starting", error: null });
       fail = false;
       const fresh = restart();
-      expect(await entry(fresh)).toMatchObject({ state: "interrupted", reason: "start_unconfirmed", canResume: true });
+      // The cut-off start may already have created an agent and spent, so its whole reservation counts and nothing is left.
+      expect(await entry(fresh)).toMatchObject({ state: "interrupted", reason: "start_unconfirmed", canResume: false, agentId: null,
+        cost: { capUSDC: "3", incurredUSDC: "3", reservedUSDC: "0", remainingUSDC: "0", estimated: true },
+        attempts: [{ number: 1, incurredUSDC: "3", estimated: true }] });
+      expect(await fresh.resume({ handle, claimKey: claim.claimKey }, fakeHost().host)).toMatchObject({ status: "limit_reached", limit: "cost" });
       expect(await fresh.start({ handle, jobId }, fakeHost().host)).toMatchObject({ status: "existing", state: "interrupted" });
       expect(executor.contexts).toHaveLength(1);
     } finally { recommendations.stop(); }
@@ -295,9 +300,11 @@ describe("resume", () => {
           { number: 2, state: "running", agentId: "agent-1", incurredUSDC: "0", minutesUsed: null },
         ],
       });
-      // An old attempt's result is refused for the new attempt.
+      // An old attempt's result is told apart from a foreign one and never registered for the new attempt.
       await writeReturned(second, RESULT_FILE, resultDocument(executor.contexts[0]!));
-      expect((await entry(service)).rejection).toMatchObject({ code: "attempt_mismatch" });
+      expect(await entry(service)).toMatchObject({ state: "running", result: null, rejection: { code: "stale_previous_attempt", detail: "이전 시도 1의 파일 — 현재 시도 결과 아님" } });
+      await writeReturned(second, RESULT_FILE, resultDocument({ ...second, attemptId: "9".repeat(32) }));
+      expect((await entry(service)).rejection).toMatchObject({ code: "attempt_mismatch", detail: "attemptId가 현재 시도와 다름" });
       expect(market.calls.length).toBe(requestsAfterCollect);
       expect(market.posts()).toBe(0);
     } finally { recommendations.stop(); }
@@ -314,12 +321,66 @@ describe("resume", () => {
       const claims = new ClaimStore(researchRoot(handle));
       // The agent ran and its process ended without a result: what it spent is unknown, so the reservation counts.
       await claims.update((await claims.read(claimKey))!, { state: "interrupted" });
+      expect(await entry(service)).toMatchObject({ canResume: false, cost: { incurredUSDC: "3", remainingUSDC: "0", estimated: true } });
       const interrupted = await service.resume({ handle, claimKey }, host);
       expect(interrupted).toMatchObject({ status: "limit_reached", limit: "cost", entry: { cost: { incurredUSDC: "3", remainingUSDC: "0", estimated: true } } });
       clock.at = T0 + minutes(121);
       await claims.update((await claims.read(claimKey))!, { state: "running" });
       expect(await service.resume({ handle, claimKey }, host)).toMatchObject({ status: "limit_reached", limit: "time", entry: { state: "interrupted", reason: "time_limit_reached" } });
       expect(executor.contexts).toHaveLength(1);
+    } finally { recommendations.stop(); }
+  });
+
+  it("resumes with the cost already counted and a cap worked out again from today's budget, never above the first", async () => {
+    const executor = fakeExecutor();
+    const { service, recommendations, clock } = await setup(executor.factory);
+    const host = fakeHost().host;
+    try {
+      await service.start({ handle, jobId }, host);
+      const claimKey = executor.contexts[0]!.claimKey;
+      const claims = new ClaimStore(researchRoot(handle));
+      // An attempt that held only part of the cap ended without a result: that part counts in full.
+      await claims.update((await claims.read(claimKey))!, { state: "interrupted", cost: { capUSDC: "3", incurredUSDC: "0", reservedUSDC: "1", remainingUSDC: "2" } });
+      clock.at = T0 + minutes(20);
+      expect(await entry(service)).toMatchObject({ canResume: true, cost: { capUSDC: "3", incurredUSDC: "1", reservedUSDC: "0", remainingUSDC: "2", estimated: true } });
+      // The operator lowered the budget since: the resume gets min(3, 1.5) less what was spent.
+      await service.saveBudget(handle, "1.5");
+      expect(await service.resume({ handle, claimKey }, host)).toMatchObject({ status: "resumed", entry: {
+        state: "running", attemptNumber: 2, cost: { capUSDC: "1.5", incurredUSDC: "1", reservedUSDC: "0.5", remainingUSDC: "0", estimated: true },
+        attempts: [{ number: 1, state: "interrupted", incurredUSDC: "1", estimated: true, minutesUsed: 20 }, { number: 2, state: "running", reservedUSDC: "0.5" }],
+      } });
+      expect(executor.contexts).toHaveLength(2);
+    } finally { recommendations.stop(); }
+  });
+
+  it("does not resume once the budget is cleared, since there is no cap to spend from", async () => {
+    let fail = true;
+    const executor = fakeExecutor({ fail: () => fail });
+    const { service, recommendations } = await setup(executor.factory);
+    const host = fakeHost().host;
+    try {
+      await service.start({ handle, jobId }, host);
+      fail = false;
+      await service.saveBudget(handle, null);
+      expect(await service.resume({ handle, claimKey: executor.contexts[0]!.claimKey }, host)).toMatchObject({ status: "limit_reached", limit: "cost" });
+      expect(executor.contexts).toHaveLength(1);
+    } finally { recommendations.stop(); }
+  });
+
+  it("resumes past an attempt marker a cut-off resume left without recording its attempt", async () => {
+    let fail = true;
+    const executor = fakeExecutor({ fail: () => fail });
+    const { service, restart, recommendations } = await setup(executor.factory);
+    const { host, create } = fakeHost();
+    try {
+      await service.start({ handle, jobId }, host);
+      const claimKey = executor.contexts[0]!.claimKey;
+      fail = false;
+      // A resume that took the marker and stopped before writing the claim.
+      expect(await new ClaimStore(researchRoot(handle)).takeAttempt(claimKey, 2)).toBe(true);
+      expect(await restart().resume({ handle, claimKey }, host)).toMatchObject({ status: "resumed", entry: { attemptNumber: 2, state: "running" } });
+      expect(executor.contexts).toHaveLength(2);
+      expect(create).toHaveBeenCalledTimes(1);
     } finally { recommendations.stop(); }
   });
 

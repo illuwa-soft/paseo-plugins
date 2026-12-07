@@ -116,6 +116,27 @@ describe("cost and result wording", () => {
   });
 });
 
+describe("ended research", () => {
+  it("shows an earlier attempt's file as muted, not as a refusal", () => {
+    const lines = statusLines(entry({ attemptNumber: 2,
+      rejection: { code: "stale_previous_attempt", detail: "이전 시도 1의 파일 — 현재 시도 결과 아님", at: "2026-12-07T01:05:00.000Z", file: "research-result-v1.json" } }), new Date("2026-12-07T01:10:00.000Z"));
+    expect(lines).toContainEqual({ text: "이전 시도 1의 파일 — 현재 시도 결과 아님 (research-result-v1.json)", tone: "foregroundMuted" });
+    expect(lines.some((line) => line.text.startsWith("결과 등록 거절"))).toBe(false);
+  });
+
+  it("says the limits are used up instead of offering a resume", () => {
+    const now = new Date("2026-12-07T03:10:00.000Z");
+    const spent = statusLines(entry({ state: "interrupted", reason: "start_unconfirmed", canResume: false,
+      cost: { capUSDC: "3", incurredUSDC: "3", reservedUSDC: "0", remainingUSDC: "0", estimated: true } }), now);
+    expect(spent.at(-1)).toEqual({ text: "상한 소진, 재개 불가 (비용 한도, 연장 없음)", tone: "statusDanger" });
+    const late = statusLines(entry({ state: "interrupted", reason: "time_limit_reached", canResume: false,
+      cost: { capUSDC: "3", incurredUSDC: "1", reservedUSDC: "0", remainingUSDC: "2", estimated: true } }), now);
+    expect(late.at(-1)!.text).toBe("상한 소진, 재개 불가 (시간 한도, 연장 없음)");
+    expect(late.some((line) => line.text.includes("조사 재개"))).toBe(false);
+    expect(statusLines(entry(), now).some((line) => line.text.includes("재개 불가"))).toBe(false);
+  });
+});
+
 describe("resume message", () => {
   it("words every resume answer", () => {
     const one = entry({ attemptNumber: 2, attemptId: "f".repeat(32) });
