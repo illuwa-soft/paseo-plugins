@@ -5,6 +5,8 @@ import type { Config } from "./shared/contracts";
 import { readSigningSecret } from "./server/market-client";
 import { manageProfiles } from "./server/profiles";
 import { startWebhook } from "./server/webhook";
+import { readRecommendations } from "./shared/recommendation";
+import { startRecommendations } from "./server/recommend/service";
 
 export default function contribute(server: PluginServerContext) {
   const runtime = manageProfiles(server);
@@ -49,7 +51,10 @@ export default function contribute(server: PluginServerContext) {
     const selected = (await runtime.read(paseo)).find(({ config }) => config.handle === handle);
     return { workspaceId: selected ? await selected.worker.browserWorkspace() : null };
   });
+  const recommendations = startRecommendations(runtime.settings);
+  server.handle(readRecommendations, (input) => recommendations.read(input));
   return async () => {
+    recommendations.stop();
     runtime.stop();
     await webhook.stop();
   };

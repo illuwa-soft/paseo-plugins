@@ -7,6 +7,7 @@ import { useQuery } from "@tanstack/react-query";
 import { MYSELF_BIDS_URL, openMarketWorkspace, queryProfiles, readDashboard, startRework, type JobStatus, type ProfileStatus } from "../shared/contracts";
 import { BID_TEXT, bidFilterMatches, countsLine, emptyText, myselfArea, principalNote, readAlerts, rowPrincipal, scopeBadge, type BidFilter } from "./bid-scope";
 import { phaseLabel } from "./status";
+import { Recommendations } from "./recommendations";
 
 type Colors = PluginSurfaceProps["theme"]["colors"];
 const filters = [
@@ -242,5 +243,6 @@ export function MarketScreen({ theme, layout, navigation, host }: PluginSurfaceP
           {list.kind === "bids" && <Metadata colors={colors}>{BID_TEXT.guidance}</Metadata>}
         </View>)}
     </View>}
+    {selected && <Recommendations key={`recommendations:${selected.handle}`} handle={selected.handle} hostId={host.id} colors={colors} />}
   </ScrollView>;
 }
