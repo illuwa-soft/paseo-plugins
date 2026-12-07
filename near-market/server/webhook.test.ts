@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { configSchema, type Config } from "../shared/contracts";
-import { deliverEvent, HostUnavailable, type Delivery } from "./delivery";
+import { deliverEvent, HostUnavailable, PollerStopped, type Delivery } from "./delivery";
 import { ModelUnavailable } from "./agent";
 import { MarketError, TokenInvalid, VaultLocked, type Assignment, type Market } from "./market-client";
 import { StateStore } from "./state";
@@ -226,6 +226,16 @@ describe("webhook receiver", () => {
     const s = await scenario({ noHost: true, config: { enabled: false } });
     const { body, headers } = delivery("hire.created", { assignment_id: assignmentId });
     expect((await post(s.port, body, { headers })).status).toBe(503);
+  });
+
+  it("answers 503 to a delivery reaching a stopping poller, without a notification or a failure count", async () => {
+    const s = await scenario();
+    s.deliver.mockRejectedValueOnce(new PollerStopped());
+    const { body, headers } = delivery("hire.created", { assignment_id: assignmentId });
+    expect(await post(s.port, body, { headers })).toMatchObject({ status: 503, body: JSON.stringify({ error: "stopping" }) });
+    expect(s.send).not.toHaveBeenCalled();
+    expect(s.webhook.status()).toMatchObject({ consecutiveFailures: 0, lastResult: null });
+    expect(s.webhook.status("illuwa-soft")).toMatchObject({ consecutiveFailures: 0 });
   });
 
   it("answers 5xx when the assignment is missing from the REST re-read", async () => {
