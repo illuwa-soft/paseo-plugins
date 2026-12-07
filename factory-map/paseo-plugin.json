@@ -1,0 +1,8 @@
+{
+  "id": "factory-map",
+  "name": "팩토리 지도",
+  "description": "Read-only map of the installed SW factory links and where they drift from the installer's plan",
+  "requirements": {
+    "paseo": ">=0.18.0"
+  }
+}
