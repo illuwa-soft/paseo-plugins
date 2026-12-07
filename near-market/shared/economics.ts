@@ -59,7 +59,13 @@ export type EconomicsSnapshot = z.infer<typeof economicsSnapshot>;
 // Operator inputs (written by the daemon under plugin-data through market.inputs.save).
 // ---------------------------------------------------------------------------------------------
 
-export const judgmentGates = ["paid_work", "eligibility", "delivery_terms", "lane", "followup"] as const;
+/**
+ * "schedule" is the schedule half of schedule_capacity that fields cannot carry: the body's delivery
+ * deadline (SLA) as distinct from the entry deadline, or, without a fixed one, the proposed delivery
+ * period and the selection window (#65). On a pending bid's job it also says that bid's selection
+ * timing and SLA are known.
+ */
+export const judgmentGates = ["paid_work", "eligibility", "delivery_terms", "schedule", "lane", "followup"] as const;
 export const judgmentSources = ["router", "direct", "manual"] as const;
 /** A stored meaning judgment (#69). The plugin never asks a model; judgments arrive as inputs. */
 export const semanticJudgment = z.object({

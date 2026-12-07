@@ -18,7 +18,8 @@ function run(jobs: Record<string, unknown>[], finishedAt = "2026-12-07T00:00:00.
   };
 }
 // The #65 cases share confirmed meaning judgments, so only the changed input decides the result.
-const confirmed = (jobId: string): SemanticJudgment[] => (["paid_work", "eligibility", "delivery_terms"] as const).map((gateId) =>
+// "schedule" stands for a stored reading of the body's delivery deadline, or the proposed delivery period and selection window.
+const confirmed = (jobId: string): SemanticJudgment[] => (["paid_work", "eligibility", "delivery_terms", "schedule"] as const).map((gateId) =>
   ({ gateId, choice: "pass", source: "manual", confidence: null, reason: "가상 사례 공통 조건", evidenceHash: `e-${gateId}`, at: "2026-12-06T00:00:00Z" }));
 const one = (jobs: Record<string, unknown>[], judged = true) => {
   const id = String(jobs[0]?.jobId);
@@ -148,10 +149,13 @@ describe("#65 hypothetical cases with operator inputs (#73)", () => {
   const weak: SemanticJudgment = { gateId: "followup", choice: "weak", source: "manual", confidence: null, reason: "향후 우선 고려 문구", evidenceHash: "e-f", at: "2026-12-06T00:00:00Z" };
   // The agent's bid and assignment list read completely, with nothing pending.
   const none: Workload = { complete: true, reason: null, items: [] };
+  // The pending bid on job 900 below has a stored schedule judgment, so its selection timing and SLA are known.
+  const pendingSchedule: SemanticJudgment = { gateId: "schedule", choice: "pass", source: "manual", confidence: null, reason: "선정 시점·납품 SLA 확인", evidenceHash: "e-900", at: "2026-12-06T00:00:00Z" };
   const input = (workload: Workload = none, extraJobs: OperatorInputs["jobs"] = {}) => ({
     run: run(jobs), evaluatedAt: "2026-12-07T00:00:00.000Z", criteria: null, inputs: { ...inputs, jobs: { ...inputs.jobs, ...extraJobs } }, economics, workload,
     policy: RECOMMENDATION_POLICY,
-    judgments: Object.fromEntries(Object.values(ids).map((index) => [idOf(index), judged(idOf(index), index === ids.lowFollowup ? [weak] : [])])),
+    judgments: <Record<string, SemanticJudgment[]>>{ "900": [pendingSchedule],
+      ...Object.fromEntries(Object.values(ids).map((index) => [idOf(index), judged(idOf(index), index === ids.lowFollowup ? [weak] : [])])) },
   });
   const result = evaluate(input());
   const row = (index: number) => result.candidates.public.find(({ jobId }) => jobId === idOf(index));
@@ -191,6 +195,36 @@ describe("#65 hypothetical cases with operator inputs (#73)", () => {
     expect(gateOf(row(ids.capacity), "schedule_capacity")).toMatchObject({ status: "hold",
       reason: "capacity_hold: 동시 선정 시 Myself 약정 2시간 + 에이전트 입찰·배정 0시간 + 이 후보 7시간 = 9시간, 가용 8시간 초과(입찰 자동 철회 없음)" });
     expect(row(ids.capacity)?.capacityScenario).toBe("동시 선정 시 Myself 약정 2시간 + 에이전트 입찰·배정 0시간 + 이 후보 7시간 = 9시간, 가용 8시간");
+  });
+  it("holds the schedule gate when the body's delivery deadline or the proposed period and selection window are unread (S2)", () => {
+    // The body says delivery was due before the evaluation time; with no stored schedule judgment the gate must not pass.
+    const sample = input();
+    const page = sample.run.pages[0]!;
+    const body = JSON.parse(page.body!);
+    body.jobs[0].description = "Final delivery must be completed by 2026-12-01T00:00:00Z.";
+    page.body = JSON.stringify(body);
+    const withoutSchedule = { ...sample, judgments: { ...sample.judgments, [idOf(ids.normal)]: sample.judgments[idOf(ids.normal)]!.filter(({ gateId }) => gateId !== "schedule") } };
+    const row = evaluate(withoutSchedule).candidates.public.find(({ jobId }) => jobId === idOf(ids.normal));
+    expect(gateOf(row, "schedule_capacity")).toMatchObject({ status: "hold", source: "policy",
+      reason: "일정 확인 필요: 본문 납품 기한(SLA) 또는 제안 납품기간·선정 가능 기간 판정 없음, 일반 마감 없음은 마감 없음이 아님",
+      next: ["본문 납품 기한 또는 제안 납품기간·선정 가능 기간의 일정 의미 판정"] });
+    // The hours and containers are still checked, so the scenario stays visible.
+    expect([row?.outcome, row?.rank, row?.capacityScenario]).toEqual(["hold", null,
+      "동시 선정 시 Myself 약정 2시간 + 에이전트 입찰·배정 0시간 + 이 후보 3.4시간 = 5.4시간, 가용 8시간 · 컨테이너 2/10"]);
+  });
+  it("follows a stored schedule judgment: a passed delivery deadline excludes, an open question holds", () => {
+    const judge = (choice: string, reason: string) => {
+      const sample = input();
+      const list = sample.judgments[idOf(ids.normal)]!.filter(({ gateId }) => gateId !== "schedule");
+      list.push({ gateId: "schedule", choice, source: "router", confidence: 0.9, reason, evidenceHash: "e-s", at: "2026-12-06T01:00:00Z" });
+      return gateOf(evaluate({ ...sample, judgments: { ...sample.judgments, [idOf(ids.normal)]: list } }).candidates.public
+        .find(({ jobId }) => jobId === idOf(ids.normal)), "schedule_capacity");
+    };
+    expect(judge("exclude", "본문 납품 기한 2026-12-01 경과")).toMatchObject({ status: "exclude", source: "judgment:router", reason: "일정 제외: 본문 납품 기한 2026-12-01 경과" });
+    expect(judge("hold", "선정 가능 기간 불명")).toMatchObject({ status: "hold", source: "judgment:router", reason: "일정 확인 필요: 선정 가능 기간 불명",
+      next: ["본문 납품 기한 또는 제안 납품기간·선정 가능 기간의 일정 의미 판정"] });
+    expect(judge("pass", "제안 납품기간 3일, 선정 가능 기간 안")).toMatchObject({ status: "pass",
+      reason: "용량 확인: 동시 선정 시 Myself 약정 2시간 + 에이전트 입찰·배정 0시간 + 이 후보 3.4시간 = 5.4시간, 가용 8시간 · 컨테이너 2/10, 일정: 제안 납품기간 3일, 선정 가능 기간 안, 일반 마감 없음은 마감 없음이 아님" });
   });
   it("a missing amount holds and the budget is not copied into A", () => {
     expect([row(ids.amount)?.A, row(ids.amount)?.amountSource, row(ids.amount)?.netLow]).toEqual([null, null, null]);
@@ -239,6 +273,14 @@ describe("#65 hypothetical cases with operator inputs (#73)", () => {
       .toMatchObject({ status: "hold", reason: "용량 확인 필요: 에이전트 입찰 900 작업 시간 미확인" });
     expect(gateOf(normalWith({ complete: true, reason: null, items: [assignment] }, { "901": common({ costs: [line("delivery", "time", "post_award", "1", "1", null)] }) }), "schedule_capacity"))
       .toMatchObject({ status: "hold", reason: "용량 확인 필요: 에이전트 배정 901 작업 시간 미확인" });
+  });
+  it("holds when a pending bid's selection timing or delivery SLA is unknown (S2)", () => {
+    const sample = input({ complete: true, reason: null, items: [bid] }, { "900": delivery("1") });
+    const { "900": _known, ...unknownTiming } = sample.judgments;
+    const held = evaluate({ ...sample, judgments: unknownTiming }).candidates.public.find(({ jobId }) => jobId === idOf(ids.normal));
+    expect(gateOf(held, "schedule_capacity")).toMatchObject({ status: "hold", reason: "용량 확인 필요: 에이전트 입찰 900 선정 시점·납품 SLA 미확인",
+      next: ["900의 일정 의미 판정(선정 시점·납품 SLA)"] });
+    expect([held?.outcome, held?.rank]).toEqual(["hold", null]);
   });
   it("does not count the candidate's own pending bid twice", () => {
     const own = normalWith({ complete: true, reason: null, items: [{ kind: "bid", ref: "bid-own", jobId: idOf(ids.normal) }] });

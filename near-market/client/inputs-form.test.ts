@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { economicsSchema, jobInputs, type JobInputs } from "../shared/economics";
-import { economicsDraft, economicsPayload, emptyCost, jobDraft, jobPayload, myselfDraft, myselfPayload, saveMessage } from "./inputs-form";
+import { GATE_TITLES, JUDGMENT_CHOICES, economicsDraft, economicsPayload, emptyCost, jobDraft, jobPayload, myselfDraft, myselfPayload, saveMessage } from "./inputs-form";
 
 const NOW = "2026-12-07T01:00:00.000Z";
 
@@ -30,6 +30,16 @@ describe("job inputs form", () => {
     expect(changed.ok && changed.value.judgments.map(({ gateId, choice, source, at }) => [gateId, choice, source, at])).toEqual([
       ["lane", "one_off", "router", "t0"], ["lane", "operated", "manual", NOW], ["followup", "strong", "manual", NOW],
     ]);
+  });
+  it("offers a schedule judgment for the delivery deadline and selection window and appends it like the others", () => {
+    expect(GATE_TITLES.schedule).toBe("납품 기한·선정 기간");
+    expect(JUDGMENT_CHOICES.schedule).toEqual([
+      { value: "pass", label: "기한 안 납품 가능" }, { value: "hold", label: "기한·선정 기간 확인 필요" }, { value: "exclude", label: "기한 경과·납품 불가" },
+    ]);
+    const draft = jobDraft(undefined);
+    expect(draft.choices.schedule).toBe("");
+    const saved = jobPayload({ ...draft, choices: { ...draft.choices, schedule: "exclude" } }, undefined, NOW);
+    expect(saved.ok && saved.value.judgments.map(({ gateId, choice, source }) => [gateId, choice, source])).toEqual([["schedule", "exclude", "manual"]]);
   });
   it("records competition and buyer evidence only with a source", () => {
     const draft = { ...jobDraft(undefined), competitionCount: "2", buyerCompleted: "3" };
