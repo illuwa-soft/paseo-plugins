@@ -26,7 +26,8 @@ export type Evidence = z.infer<typeof evidenceSchema>;
 const recordSchema = z.object({
   version: z.literal(1),
   account: z.string(),
-  // A new id for every check, so anything tied to an earlier binding can tell it was replaced.
+  // Stays the same while the key and its verified agent and handle stay the same; a key rotation
+  // or another verified agent or handle gives a new id, so anything tied to the old one goes stale.
   credentialBindingId: z.string().uuid(),
   status: z.enum(["verified", "needs-check"]),
   reason: z.enum(BINDING_REASONS).nullable(),
@@ -37,6 +38,9 @@ const recordSchema = z.object({
   evidence: z.array(evidenceSchema),
   verifiedAt: z.number().nullable(),
   checkedAt: z.number(),
+  // The agent and handle this credentialBindingId was last verified as; kept through a needs-check.
+  boundAgentId: z.string().nullable().default(null),
+  boundHandle: z.string().nullable().default(null),
 });
 export type BindingRecord = z.infer<typeof recordSchema>;
 export type BindingTrigger = BindingRecord["trigger"];
@@ -109,12 +113,19 @@ async function saveBinding(root: string, record: BindingRecord): Promise<void> {
 
 /**
  * One profile's binding, checked again on the first read after a start, on a key rotation, when
- * the key's records name another agent, and on every read while it still needs a check. The last
- * client is kept in memory only to compare keys; nothing about the key is written.
+ * the key's records name another agent or disagree, and on every read while it still needs a
+ * check. The last client is kept in memory only to compare keys; nothing about the key is written.
+ *
+ * The credentialBindingId lives as long as one key keeps binding to one agent and handle. A key
+ * cannot be compared across a restart without writing something derived from it, so after a
+ * restart the saved id is reused when the first check verifies the same agent and handle; a key
+ * replaced while the daemon was down by another key of that same agent keeps the id.
  */
 export function createBinding(root: string) {
   let current: BindingRecord | null = null;
   let held: Market | null = null;
+  // The id in use and the agent and handle it was verified as; undefined until the saved record is read.
+  let generation: { id: string; agentId: string | null; handle: string | null } | null | undefined;
 
   function trigger(market: Market, self: ReturnType<typeof selfAgent>): BindingTrigger | null {
     const previous = held;
@@ -123,7 +134,10 @@ export function createBinding(root: string) {
     // A client that cannot compare keys is treated as the same key.
     if (previous && market.sameCredential && !market.sameCredential(previous)) return "key-rotated";
     if (current.status === "needs-check") return "retry";
-    return "agentId" in self && self.agentId !== current.agentId ? "evidence-changed" : null;
+    // Records that now disagree contradict the verified agent. Records that name no agent (for
+    // example no assignments or bids yet) contradict nothing, so the verified binding stays.
+    if ("reason" in self) return self.reason === "evidence-mismatch" ? "evidence-changed" : null;
+    return self.agentId !== current.agentId ? "evidence-changed" : null;
   }
 
   return {
@@ -134,11 +148,25 @@ export function createBinding(root: string) {
       const self = selfAgent(evidence);
       const why = trigger(market, self);
       if (why === null) return current;
-      const record = (judgement: Judgement, profile: Evidence[]): BindingRecord => ({
-        version: 1, account, credentialBindingId: randomUUID(), status: judgement.status, reason: judgement.reason, trigger: why,
-        agentId: judgement.agentId, handle: judgement.handle, evidence: [...evidence, ...profile],
-        verifiedAt: judgement.status === "verified" ? now : null, checkedAt: now,
-      });
+      if (generation === undefined) {
+        const saved = await loadBinding(root, account);
+        generation = saved && { id: saved.credentialBindingId, agentId: saved.boundAgentId, handle: saved.boundHandle };
+      }
+      // A key rotation always starts a new id; otherwise the id changes only for another agent or handle.
+      if (why === "key-rotated") generation = null;
+      const record = (judgement: Judgement, profile: Evidence[]): BindingRecord => {
+        const bound = generation;
+        if (judgement.status === "verified" && (!bound || (bound.agentId !== null && (bound.agentId !== judgement.agentId || bound.handle !== judgement.handle)))) {
+          generation = { id: randomUUID(), agentId: judgement.agentId, handle: judgement.handle };
+        } else if (judgement.status === "verified") generation = { ...bound!, agentId: judgement.agentId, handle: judgement.handle };
+        else generation ??= { id: randomUUID(), agentId: null, handle: null };
+        return {
+          version: 1, account, credentialBindingId: generation.id, status: judgement.status, reason: judgement.reason, trigger: why,
+          agentId: judgement.agentId, handle: judgement.handle, evidence: [...evidence, ...profile],
+          verifiedAt: judgement.status === "verified" ? now : null, checkedAt: now,
+          boundAgentId: generation.agentId, boundHandle: generation.handle,
+        };
+      };
       if (why === "key-rotated") {
         // The old binding stops counting before the new key's profile is read.
         current = record({ status: "needs-check", reason: "key-rotated", agentId: null, handle: null }, []);
