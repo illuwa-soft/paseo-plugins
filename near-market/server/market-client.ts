@@ -3,6 +3,7 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import { ASSIGNMENTS_PAGE_SIZE, assignmentsPagePath, MARKET_API_BASE, type Config } from "../shared/contracts";
 import { boardPagePath } from "../shared/recommendation";
+import { BID_CONTENT_TYPE, bidUrl } from "./approval/payload";
 
 const run = promisify(execFile);
 const optionalText = z.string().nullish();
@@ -59,6 +60,8 @@ export class MarketError extends Error {
 export interface BoardPageResponse { url: string; status: number; body: string }
 /** The read-only board reader the recommendation collector uses; it has no write method. */
 export interface BoardSource { boardPage(offset: number): Promise<BoardPageResponse> }
+/** The raw answer to a bid POST: the status and the body text, kept only until it is classified. */
+export interface BidResponse { status: number; text: string }
 export class VaultLocked extends Error { constructor() { super("vault_locked"); } }
 
 /**
@@ -179,6 +182,22 @@ export class MarketClient implements Market {
         headers: { Authorization: `Bearer ${this.token}`, Accept: "application/json" },
       });
       return { url, status: response.status, body: await response.text() };
+    } finally { clearTimeout(timer); }
+  }
+  /**
+   * The only market bid write (#78). Sends `wireBody` exactly as given, never parsed or
+   * re-serialized, once: no retry, a 30-second timeout and no redirects. Any HTTP status is returned
+   * for the caller to classify; a network error, a timeout or a redirect throws.
+   */
+  async placeBid(jobId: string, wireBody: string): Promise<BidResponse> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30_000);
+    try {
+      const response = await this.request(bidUrl(jobId), {
+        method: "POST", redirect: "error", signal: controller.signal, body: wireBody,
+        headers: { Authorization: `Bearer ${this.token}`, "Content-Type": BID_CONTENT_TYPE, Accept: "application/json" },
+      });
+      return { status: response.status, text: await response.text() };
     } finally { clearTimeout(timer); }
   }
   async start(id: string): Promise<void> { await this.call(`assignments/${id}/start`, {}); }

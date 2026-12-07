@@ -6,14 +6,14 @@ import { MarketError, TokenInvalid, VaultLocked } from "../market-client";
 import { buildCandidate, type JobRead, type RegisteredResearch } from "./candidate";
 import { sha256Text } from "./payload";
 import { approvalIdOf, approvalRoot, CandidateStore, type CandidateRecord } from "./store";
+import { recheckRevision, type JobReader } from "./recheck";
 import { ApprovalLedger, LEDGER_FILE, LedgerCorrupt, type ApprovalEvent, type LedgerHooks } from "./ledger";
 import { NonceBook, handleMatches } from "./nonce";
-import { evaluate, expiryOf, latestOf, type LatestCandidate } from "./record";
+import { consumerOf, evaluate, expiryOf, latestOf, type LatestCandidate } from "./record";
 import { join, relative } from "node:path";
 import { workerRoot } from "../poller";
 
-/** The job GET the preparation reads; it is the only market call this service can make. */
-export interface JobReader { job(id: string): Promise<{ job: Record<string, unknown>; raw: string }> }
+export type { JobReader };
 
 /** What preparation needs of one configured profile. */
 export interface ApprovalProfile {
@@ -21,6 +21,8 @@ export interface ApprovalProfile {
   binding(): BindingRecord | null;
   /** A read-only market client for the profile's key. */
   market(): Promise<JobReader>;
+  /** Whether a client uses the key the identity binding was checked with; compared in memory only. */
+  sameCredential?(market: JobReader): boolean;
 }
 
 export interface ApprovalDeps {
@@ -35,15 +37,6 @@ export interface ApprovalDeps {
 
 /** A profile's approval ledger directory, beside its candidates. */
 export function ledgerRoot(approvalDirectory: string): string { return join(approvalDirectory, "ledger"); }
-
-/** The terms a stored revision was prepared with, to build it again from fresh reads. */
-function termsOf(record: CandidateRecord): ApprovalTerms {
-  const bid = record.content.bid as { amount: string; slaSeconds: number; verifiableOffered: boolean; validUntil: { state: string; value?: unknown } };
-  return {
-    amount: bid.amount, slaSeconds: bid.slaSeconds, verifiableOffered: bid.verifiableOffered,
-    ...(bid.validUntil.state === "value" ? { validUntil: String(bid.validUntil.value) } : {}),
-  };
-}
 
 // The connection id is made by the client; only a bounded plain token is accepted.
 const APPROVER_PART = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -109,8 +102,9 @@ export function approvalService(deps: ApprovalDeps) {
     let approval: ApprovalView | null = null;
     let ledgerReadable = true;
     try {
-      const last = latestOf(await ledgerOf(input.handle).read(), approvalId);
-      approval = last && evaluate(last, { latest: { revision: record.revision, payloadHash: record.payloadHash }, binding: profile.binding(), now: at });
+      const events = await ledgerOf(input.handle).read();
+      const last = latestOf(events, approvalId);
+      approval = last && evaluate(last, { latest: { revision: record.revision, payloadHash: record.payloadHash }, binding: profile.binding(), now: at, consumedBy: consumerOf(events, last.eventId) });
     } catch { ledgerReadable = false; }
     const nonce = nonces.issue({
       handle: input.handle, approvalId, jobId, revision: record.revision, payloadHash: record.payloadHash,
@@ -164,23 +158,16 @@ export function approvalService(deps: ApprovalDeps) {
     if (input.amount !== latest.preview.amount) return refuse("amount_mismatch", "다시 입력한 금액이 승인 후보의 정규화 금액과 정확히 같지 않습니다", true);
     if (!handleMatches(input.principalHandle, latest.preview.principal.handle)) return refuse("handle_mismatch", "다시 입력한 @handle이 입찰 명의와 정확히 같지 않습니다", true);
 
-    const binding = profile.binding();
+    // The identity, the research and a fresh GET must rebuild the very same payload; any change is a new revision to prepare.
+    const checked = await recheckRevision({
+      record: latest, binding: profile.binding(), at, failure: jobFailure,
+      research: () => deps.research(input.handle, latest.preview.research.claimKey),
+      market: () => profile.market(),
+      ...(profile.sameCredential ? { sameCredential: profile.sameCredential } : {}),
+    });
+    if (!checked.ok) return { status: "refused", reasons: checked.reasons, nonceConsumed: true };
+    const { binding } = checked;
     const principal = latest.preview.principal;
-    if (binding?.status !== "verified" || binding.agentId === null) return refuse("identity_needs_check", "에이전트 명의가 verified가 아니어서 승인할 수 없습니다", true);
-    if (binding.credentialBindingId !== principal.credentialBindingId || binding.agentId !== principal.agentId || binding.handle !== principal.handle) {
-      return refuse("credential_changed", "키 바인딩이나 명의가 승인 후보를 만든 뒤 바뀌었습니다. 다시 준비하세요", true);
-    }
-
-    // A fresh GET and the same research must build the very same payload; any change is a new revision to prepare.
-    const research = await deps.research(input.handle, latest.preview.research.claimKey);
-    if (!research) return refuse("candidate_refused", "등록된 조사 결과를 다시 읽지 못했습니다", true);
-    const rebuilt = buildCandidate({ research, binding, job: await readJob(profile, jobId), terms: termsOf(latest), now: at });
-    if (!rebuilt.ok) {
-      const unavailable = rebuilt.reasons.find((reason) => reason.code === "job_unavailable");
-      if (unavailable) return refuse("job_unavailable", unavailable.detail, true);
-      return { status: "refused", reasons: rebuilt.reasons.map((reason) => ({ code: "candidate_refused" as const, detail: `${reason.code}: ${reason.detail}` })), nonceConsumed: true };
-    }
-    if (rebuilt.candidate.payloadHash !== latest.payloadHash) return refuse("payload_changed", "공고·근거·정책 중 승인 내용이 바뀌었습니다. 다시 준비해 새 revision을 승인하세요", true);
 
     const expiry = expiryOf(at, latest.preview);
     if (!expiry.ok) return refuse(expiry.code, expiry.detail, true);
@@ -190,9 +177,9 @@ export function approvalService(deps: ApprovalDeps) {
     try {
       return await ledgerOf(input.handle).transact<ApprovalApproveResult>((events) => {
         // Defensive re-check: take() already spends a nonce once, and a restart forgets every nonce.
-        if (events.some((event) => event.nonce === input.nonce)) return { event: null, value: refuse("nonce_used", "이미 원장에 기록된 확인 코드입니다", true) };
+        if (events.some((event) => event.kind === "approval" && event.nonce === input.nonce)) return { event: null, value: refuse("nonce_used", "이미 원장에 기록된 확인 코드입니다", true) };
         const last = latestOf(events, input.approvalId);
-        const current = last && evaluate(last, { latest: candidate, binding, now: at });
+        const current = last && evaluate(last, { latest: candidate, binding, now: at, consumedBy: consumerOf(events, last.eventId) });
         if (current?.state === "approved" && last!.revision === latest.revision) return { event: null, value: { status: "approved", created: false, approval: current } };
         const event: ApprovalEvent = {
           schema: "approval-ledger-v1", kind: "approval", eventId: randomUUID(),

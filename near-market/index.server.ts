@@ -15,6 +15,8 @@ import { readResearchStatus, resumeResearch } from "./shared/research-status";
 import { recommendationRoot } from "./server/recommend/store";
 import { approveApproval, prepareApproval } from "./shared/approval";
 import { approvalService } from "./server/approval/service";
+import { readBidAttempt, submissionSettings, submitBid, writeGateOf } from "./shared/submission";
+import { submissionService } from "./server/submission/service";
 
 export default function contribute(server: PluginServerContext) {
   const runtime = manageProfiles(server);
@@ -81,18 +83,41 @@ export default function contribute(server: PluginServerContext) {
   server.handle(resumeResearch, (input, { paseo }) => research.resume(input, paseo));
   server.handle(readResearchBudget, ({ handle }) => research.readBudget(handle));
   server.handle(saveResearchBudget, ({ handle, remainingPreAwardBudget }) => research.saveBudget(handle, remainingPreAwardBudget));
-  // Approval preparation and recording read one job with GET and write plugin-data only; there is no market write path.
+  // Approval preparation and recording read one job with GET and write plugin-data only; they never post.
   const approval = approvalService({
     async profile(handle) {
       const entry = (await runtime.read()).find(({ config }) => config.handle === handle);
-      return entry ? { binding: () => entry.worker.binding(), market: async () => new MarketClient(await readToken(entry.config)) } : null;
+      return entry ? {
+        binding: () => entry.worker.binding(),
+        market: async () => new MarketClient(await readToken(entry.config)),
+        sameCredential: (market) => market instanceof MarketClient && entry.worker.sameCredential(market),
+      } : null;
     },
     research: (handle, claimKey) => research.registered(handle, claimKey),
   });
   server.handle(prepareApproval, (input) => approval.prepare(input));
   server.handle(approveApproval, (input) => approval.approve(input));
+  // The only market write path (#78). Off unless the host settings document "submission" names a
+  // pilot job; a missing or unreadable document is off. Nothing here turns it on.
+  const submissionState = server.registerSettings(submissionSettings);
+  const submission = submissionService({
+    gate: async () => writeGateOf(await submissionState.read()),
+    async profile(handle) {
+      const entry = (await runtime.read()).find(({ config }) => config.handle === handle);
+      return entry ? {
+        binding: () => entry.worker.binding(),
+        market: async () => new MarketClient(await readToken(entry.config)),
+        sameCredential: (market) => market instanceof MarketClient && entry.worker.sameCredential(market),
+        workload: async () => workload(handle),
+      } : null;
+    },
+    research: (handle, claimKey) => research.registered(handle, claimKey),
+  });
+  server.handle(submitBid, (input) => submission.submit(input));
+  server.handle(readBidAttempt, (input) => submission.attempt(input));
   return async () => {
     recommendations.stop();
+    await submission.drain();
     await runtime.stop();
     await webhook.stop();
   };

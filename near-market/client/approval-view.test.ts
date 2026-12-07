@@ -46,7 +46,7 @@ describe("wording", () => {
     expect(prepareMessage({ ...prepared, created: false })).toEqual({ text: "내용이 같아 기존 승인 후보 r2을 그대로 둡니다.", color: "foregroundMuted" });
     expect(prepareMessage({ status: "unknown-profile" }).color).toBe("statusDanger");
     expect(APPROVAL_NOTE).toContain("금액과 @handle을 다시 입력하고");
-    expect(APPROVAL_NOTE).toContain("입찰 제출은 이 화면에 없습니다");
+    expect(APPROVAL_NOTE).toContain("기본으로 꺼져 있습니다");
   });
 
   it("writes SLA seconds as days, hours and minutes with the exact seconds", () => {
@@ -118,7 +118,7 @@ describe("approval record (#77)", () => {
   it("shows the approval state and expiry, and never extends an approval past its expiry", () => {
     expect(approvalStatusLines(null, new Date(T0))).toEqual([{ text: "승인 기록 없음 · 아래에서 금액과 @handle을 다시 입력해 승인하세요.", tone: "foregroundMuted" }]);
     expect(approvalStatusLines(view, new Date(T0 + 61_000))).toEqual([
-      { text: "승인됨 · 만료 2026-12-07 01:10 UTC (승인 후 10분, 약 9분 남음) · 입찰 제출은 아직 없습니다", tone: "statusSuccess" }, APPROVER_LINE,
+      { text: "승인됨 · 만료 2026-12-07 01:10 UTC (승인 후 10분, 약 9분 남음) · 아직 제출하지 않았습니다", tone: "statusSuccess" }, APPROVER_LINE,
     ]);
     const expired = [{ text: "승인 만료 2026-12-07 01:10 UTC (승인 후 10분). 다시 승인해야 합니다.", tone: "statusWarning" }, APPROVER_LINE];
     expect(approvalStatusLines({ ...view, state: "expired" }, new Date(T0))).toEqual(expired);
@@ -126,7 +126,7 @@ describe("approval record (#77)", () => {
     expect(approvalStatusLines(view, new Date(T0 + 10 * 60_000))).toEqual(expired);
     expect(approvalStatusLines(view, new Date(Number.NaN))).toEqual(expired);
     // A job that states no entries close says so; an unknown one (not passed) adds nothing.
-    expect(approvalStatusLines(view, new Date(T0 + 61_000), null)[0]).toEqual({ text: "승인됨 · 만료 2026-12-07 01:10 UTC (승인 후 10분, 약 9분 남음) · 응모 마감 없음(공고에 없음) · 입찰 제출은 아직 없습니다", tone: "statusSuccess" });
+    expect(approvalStatusLines(view, new Date(T0 + 61_000), null)[0]).toEqual({ text: "승인됨 · 만료 2026-12-07 01:10 UTC (승인 후 10분, 약 9분 남음) · 응모 마감 없음(공고에 없음) · 아직 제출하지 않았습니다", tone: "statusSuccess" });
     expect(approvalStatusLines({ ...view, state: "expired" }, new Date(T0), null)[0]!.text).toBe("승인 만료 2026-12-07 01:10 UTC (승인 후 10분). 다시 승인해야 합니다. · 응모 마감 없음(공고에 없음)");
     expect(approvalStatusLines(view, new Date(T0 + 61_000), "2026-12-09T00:00:00Z")).toEqual(approvalStatusLines(view, new Date(T0 + 61_000)));
     expect(approvalStatusLines({ ...view, state: "stale", staleReasons: ["revision_changed", "credential_changed"] }, new Date(T0))).toEqual([
@@ -176,10 +176,18 @@ describe("approval record (#77)", () => {
     finally { Object.defineProperty(globalThis, "crypto", { value: original, configurable: true }); }
   });
 
-  it("has no submit control on the approval screen: its only buttons prepare and record", async () => {
+  it("keeps the approval screen to prepare and record; the only submit control lives in the submission section", async () => {
     const source = await readFile(join(dirname(fileURLToPath(import.meta.url)), "approval.tsx"), "utf8");
     expect(source.match(/accessibilityRole="button"/g)).toHaveLength(3);
-    expect(source).not.toMatch(/submitBid|market\.bid|"제출"|입찰 제출"/);
+    expect(source).not.toMatch(/submitBid|market\.bid/);
     expect(source).toContain("\"승인 기록\"");
+    expect(source).toContain("<BidSubmit ");
+  });
+
+  it("shows a consumed approval as used by its attempt, never as approved again", () => {
+    expect(approvalStatusLines({ ...view, state: "consumed", attemptId: "0123456789abcdef" }, new Date(T0))).toEqual([
+      { text: "이 승인은 제출 시도 01234567에 사용되었습니다. 같은 승인으로 다시 보내지 않습니다. 결과는 아래 제출 상태를 보세요.", tone: "foregroundMuted" },
+      APPROVER_LINE,
+    ]);
   });
 });

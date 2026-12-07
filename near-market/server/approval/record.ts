@@ -1,6 +1,6 @@
 import { APPROVAL_POLICY_VERSION, APPROVAL_RECORD_POLICY, type ApprovalPreview, type ApprovalView, type ExpiryBasis, type StaleReason } from "../../shared/approval";
 import type { BindingRecord } from "../binding";
-import type { ApprovalEvent } from "./ledger";
+import { approvalsOf, type ApprovalEvent, type LedgerEvent } from "./ledger";
 
 // An absolute time: ISO 8601 with Z or an explicit offset. A local time without a zone is unknown.
 const ABSOLUTE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
@@ -48,6 +48,8 @@ export interface Evaluation {
   latest: LatestCandidate;
   binding: BindingRecord | null;
   now: Date;
+  /** The attempt that consumed this approval event (#78), if any; a consumed approval is never usable again. */
+  consumedBy?: string | null;
 }
 
 /**
@@ -69,16 +71,24 @@ export function evaluate(event: ApprovalEvent, context: Evaluation): ApprovalVie
   if (event.policyVersion !== APPROVAL_POLICY_VERSION) reasons.push("policy_changed");
   const now = context.now.getTime();
   if (!Number.isFinite(now)) reasons.push("clock_unknown");
-  const state = reasons.length > 0 ? "stale" : now >= Date.parse(event.expiresAt) ? "expired" : "approved";
+  const consumed = context.consumedBy ?? null;
+  const state = consumed !== null ? "consumed" : reasons.length > 0 ? "stale" : now >= Date.parse(event.expiresAt) ? "expired" : "approved";
   return {
     eventId: event.eventId, approvalId: event.approvalId, revision: event.revision, payloadHash: event.payloadHash,
     approvedAt: event.approvedAt, expiresAt: event.expiresAt, expiresBy: event.expiresBy, approverId: event.approverId,
-    state, staleReasons: reasons,
+    state, staleReasons: reasons, ...(consumed !== null ? { attemptId: consumed } : {}),
   };
 }
 
 /** The latest approval event of an approvalId, of any revision; events are in append order. */
-export function latestOf(events: ApprovalEvent[], approvalId: string): ApprovalEvent | null {
-  for (let index = events.length - 1; index >= 0; index -= 1) if (events[index]!.approvalId === approvalId) return events[index]!;
+export function latestOf(events: LedgerEvent[], approvalId: string): ApprovalEvent | null {
+  const approvals = approvalsOf(events);
+  for (let index = approvals.length - 1; index >= 0; index -= 1) if (approvals[index]!.approvalId === approvalId) return approvals[index]!;
+  return null;
+}
+
+/** The attempt that consumed an approval event, or null; at most one consume exists per approval event. */
+export function consumerOf(events: LedgerEvent[], approvalEventId: string): string | null {
+  for (const event of events) if (event.kind === "consume" && event.approvalEventId === approvalEventId) return event.attemptId;
   return null;
 }

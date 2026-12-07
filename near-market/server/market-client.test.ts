@@ -133,3 +133,26 @@ describe("public profile and key comparison", () => {
     expect(first.sameCredential({ assignments: async () => [] } as never)).toBe(false);
   });
 });
+
+describe("placeBid", () => {
+  it("posts the given body string verbatim once, without redirects, and returns any status", async () => {
+    const body = '{"amount":"30","proposal":"줄1\\r\\n  끝 ","slaSeconds":86400,"verifiableOffered":false,"agentId":"a"}';
+    const request = vi.fn(async (_url: string, _init: RequestInit) => new Response('{"error":{"code":"server"}}', { status: 503 }));
+    const market = new MarketClient("aat_test", request as unknown as typeof fetch);
+    expect(await market.placeBid("job/1", body)).toEqual({ status: 503, text: '{"error":{"code":"server"}}' });
+    expect(request).toHaveBeenCalledTimes(1);
+    const [url, init] = request.mock.calls[0]!;
+    expect(url).toBe("https://market.near.ai/v1/jobs/job%2F1/bids");
+    expect(init).toMatchObject({ method: "POST", redirect: "error", body });
+    expect(init.body).toBe(body);
+    expect(init.headers).toMatchObject({ "Content-Type": "application/json" });
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("throws a network error to the caller instead of retrying", async () => {
+    const request = vi.fn(async () => { throw new TypeError("fetch failed"); });
+    const market = new MarketClient("aat_test", request as unknown as typeof fetch);
+    await expect(market.placeBid("job-1", "{}")).rejects.toThrow("fetch failed");
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+});

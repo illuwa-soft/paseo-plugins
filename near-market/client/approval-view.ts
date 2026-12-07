@@ -8,7 +8,7 @@ import type { StatusColor } from "./recommendation-view";
 import type { Line } from "./research-status-view";
 
 /** Shown with every preparation: a candidate is a draft, and only the explicit approve click records an approval (#76, #77). */
-export const APPROVAL_NOTE = "승인 준비는 입찰 후보 초안만 저장합니다. 승인은 금액과 @handle을 다시 입력하고 \"승인 기록\"을 눌렀을 때만 기록됩니다. 입찰 제출은 이 화면에 없습니다.";
+export const APPROVAL_NOTE = "승인 준비는 입찰 후보 초안만 저장합니다. 승인은 금액과 @handle을 다시 입력하고 \"승인 기록\"을 눌렀을 때만 기록됩니다. 입찰 제출은 승인 뒤 아래 \"입찰 제출\" 칸에서 따로 하며, 기본으로 꺼져 있습니다.";
 
 const refusals: Record<RefusalCode, string> = {
   not_usdc: "USDC 공고가 아님",
@@ -163,6 +163,12 @@ const utcMinute = (at: string) => `${new Date(at).toISOString().slice(0, 16).rep
 export function approvalStatusLines(view: ApprovalView | null, now: Date, entriesCloseAt?: string | null): Line[] {
   if (!view) return [{ text: "승인 기록 없음 · 아래에서 금액과 @handle을 다시 입력해 승인하세요.", tone: "foregroundMuted" }];
   const head = `r${view.revision} 승인 ${utcMinute(view.approvedAt)} · 승인자 ${view.approverId}(클라이언트가 보낸 값, 검증된 개인 식별 아님)`;
+  if (view.state === "consumed") {
+    return [
+      { text: `이 승인은 제출 시도 ${view.attemptId?.slice(0, 8) ?? "?"}에 사용되었습니다. 같은 승인으로 다시 보내지 않습니다. 결과는 아래 제출 상태를 보세요.`, tone: "foregroundMuted" },
+      { text: head, tone: "foregroundMuted" },
+    ];
+  }
   if (view.state === "stale") {
     return [
       { text: `이전 승인 무효(stale): ${view.staleReasons.map(staleLabel).join(", ")}. 다시 쓰지 않으며 새 revision을 다시 승인해야 합니다.`, tone: "statusWarning" },
@@ -178,7 +184,7 @@ export function approvalStatusLines(view: ApprovalView | null, now: Date, entrie
     ];
   }
   return [
-    { text: `승인됨 · 만료 ${utcMinute(view.expiresAt)} (${expiryBasisLabel(view.expiresBy)}, 약 ${Math.ceil(left / 60_000)}분 남음)${close} · 입찰 제출은 아직 없습니다`, tone: "statusSuccess" },
+    { text: `승인됨 · 만료 ${utcMinute(view.expiresAt)} (${expiryBasisLabel(view.expiresBy)}, 약 ${Math.ceil(left / 60_000)}분 남음)${close} · 아직 제출하지 않았습니다`, tone: "statusSuccess" },
     { text: head, tone: "foregroundMuted" },
   ];
 }

@@ -299,6 +299,8 @@ export function startPoller(server: PluginServerContext, deps: PollerDeps = defa
     status() { return status; },
     /** The key's identity binding as last checked in this process; null until the first check. */
     binding(): BindingRecord | null { return binding.current(); },
+    /** Whether a market client uses the key the binding was checked with; compared in memory only. */
+    sameCredential(market: Market): boolean { return binding.sameCredential(market); },
     query() {
       if (requested || stopped) return;
       requested = true;

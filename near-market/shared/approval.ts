@@ -130,10 +130,9 @@ export type StaleReason = typeof staleReasons[number];
 /**
  * A recorded approval as the server evaluates it now.
  *
- * Contract for the bid step (#78): the key that a bid consumes, and compares-and-sets on, is the
- * event's `eventId`, never the job-level `approvalId`, which every revision and re-approval share.
- * `evaluate` has no notion of consumption: #78 must append a consumption event to the same ledger
- * and extend `evaluate` to treat a consumed approval as no longer usable.
+ * The key that a bid (#78) consumes, and compares-and-sets on, is the event's `eventId`, never the
+ * job-level `approvalId`, which every revision and re-approval share. A consume event in the same
+ * ledger makes the approval `consumed` for good, with the consuming `attemptId`.
  */
 export const approvalView = z.object({
   eventId: z.string(),
@@ -144,8 +143,10 @@ export const approvalView = z.object({
   expiresAt: z.string(),
   expiresBy: z.enum(expiryBases),
   approverId: z.string(),
-  state: z.enum(["approved", "expired", "stale"]),
+  state: z.enum(["approved", "expired", "stale", "consumed"]),
   staleReasons: z.array(z.enum(staleReasons)),
+  /** The submission attempt that consumed this approval event; set only when state is consumed. */
+  attemptId: z.string().optional(),
 });
 export type ApprovalView = z.infer<typeof approvalView>;
 

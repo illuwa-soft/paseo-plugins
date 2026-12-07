@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { APPROVAL_POLICY_VERSION } from "../../shared/approval";
 import type { BindingRecord } from "../binding";
-import type { ApprovalEvent } from "./ledger";
-import { evaluate, expiryOf, latestOf } from "./record";
+import type { ApprovalEvent, ConsumeEvent } from "./ledger";
+import { consumerOf, evaluate, expiryOf, latestOf } from "./record";
 
 const T0 = Date.parse("2026-12-07T01:00:00.000Z");
 const at = (offsetMs: number) => new Date(T0 + offsetMs).toISOString();
@@ -72,6 +72,23 @@ describe("evaluate", () => {
     expect(stale({ now: new Date(Number.NaN) })).toMatchObject({ state: "stale", staleReasons: ["clock_unknown"] });
     // Stale wins over expired: a stale approval is never shown as merely expired.
     expect(stale({ latest: null, now: new Date(T0 + 20 * MINUTE) })).toMatchObject({ state: "stale" });
+  });
+
+  it("is consumed for good once a submission attempt used the event, ahead of stale and expired", () => {
+    const now = new Date(T0 + MINUTE);
+    expect(evaluate(event, { latest, binding, now, consumedBy: "attempt-1" })).toMatchObject({ state: "consumed", attemptId: "attempt-1" });
+    expect(evaluate(event, { latest: null, binding, now: new Date(T0 + 20 * MINUTE), consumedBy: "attempt-1" })).toMatchObject({ state: "consumed" });
+    expect(evaluate(event, { latest, binding, now, consumedBy: null })).not.toHaveProperty("attemptId");
+    const consume: ConsumeEvent = {
+      schema: "bid-attempt-v1", kind: "consume", eventId: "66666666-6666-4666-8666-666666666666", approvalEventId: event.eventId, approvalId: event.approvalId,
+      revision: 2, payloadHash: "a".repeat(64), jobId: "job-1", attemptId: "77777777-7777-4777-8777-777777777777",
+      principal: { agentId: "agent-1", credentialBindingId: binding.credentialBindingId }, at: at(MINUTE), state: "submitting",
+      request: { method: "POST", url: "https://market.near.ai/v1/jobs/job-1/bids", contentType: "application/json", bodySha256: "b".repeat(64) },
+    };
+    expect(consumerOf([event, consume], event.eventId)).toBe(consume.attemptId);
+    expect(consumerOf([event], event.eventId)).toBeNull();
+    // A consume event is not an approval: the latest approval stays the approval event.
+    expect(latestOf([event, consume], event.approvalId)).toBe(event);
   });
 
   it("takes the latest event of an approvalId", () => {

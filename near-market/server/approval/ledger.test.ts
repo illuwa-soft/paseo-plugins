@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { APPROVAL_POLICY_VERSION } from "../../shared/approval";
-import { ApprovalLedger, LedgerCorrupt, LEDGER_FILE, type ApprovalEvent } from "./ledger";
+import { ApprovalLedger, LedgerCorrupt, LEDGER_FILE, type ApprovalEvent, type ConsumeEvent, type LedgerEvent, type OutcomeEvent } from "./ledger";
 
 let root: string;
 beforeEach(async () => { root = await mkdtemp(join(tmpdir(), "near-market-ledger-")); });
@@ -20,7 +20,17 @@ const event = (index: number): ApprovalEvent => ({
   policyVersion: APPROVAL_POLICY_VERSION, jobId: "job-1",
   principal: { agentId: "agent-1", credentialBindingId: "22222222-2222-4222-8222-222222222222", bindingVerifiedAt: 1 },
 });
-const append = (ledger: ApprovalLedger, value: ApprovalEvent) => ledger.transact(() => ({ event: value, value: null }));
+const append = (ledger: ApprovalLedger, value: LedgerEvent) => ledger.transact(() => ({ event: value, value: null }));
+const consume: ConsumeEvent = {
+  schema: "bid-attempt-v1", kind: "consume", eventId: "66666666-6666-4666-8666-666666666666", approvalEventId: event(1).eventId, approvalId: "f".repeat(32),
+  revision: 1, payloadHash: "a".repeat(64), jobId: "job-1", attemptId: "77777777-7777-4777-8777-777777777777",
+  principal: { agentId: "agent-1", credentialBindingId: "22222222-2222-4222-8222-222222222222" }, at: "2026-12-07T01:01:00.000Z", state: "submitting",
+  request: { method: "POST", url: "https://market.near.ai/v1/jobs/job-1/bids", contentType: "application/json", bodySha256: "b".repeat(64) },
+};
+const outcome: OutcomeEvent = {
+  schema: "bid-attempt-v1", kind: "outcome", eventId: "88888888-8888-4888-8888-888888888888", attemptId: consume.attemptId, at: "2026-12-07T01:01:01.000Z",
+  state: "rejected", basis: "response", httpStatus: 400, marketError: { code: "invalid_amount", requestId: "req-1" }, bidId: null, comparisons: [], reconcile: null,
+};
 
 describe("ApprovalLedger", () => {
   it("appends one JSON line per event and keeps every earlier byte", async () => {
@@ -78,8 +88,25 @@ describe("ApprovalLedger", () => {
     expect(await ledger.read()).toEqual([]);
   });
 
+  it("holds bid-attempt events beside approvals, strictly: no header, body or extra error field", async () => {
+    const ledger = new ApprovalLedger(root);
+    await append(ledger, event(1));
+    await append(ledger, consume);
+    await append(ledger, outcome);
+    expect(await new ApprovalLedger(root).read()).toEqual([event(1), consume, outcome]);
+    const rejected: unknown[] = [
+      { ...consume, request: { ...consume.request, headers: { Authorization: "Bearer x" } } },
+      { ...consume, body: "{}" },
+      { ...consume, request: { ...consume.request, contentType: "text/plain" } },
+      { ...outcome, marketError: { code: "x", requestId: null, message: "raw body" } },
+      { ...outcome, state: "submitting" },
+    ];
+    for (const value of rejected) await expect(append(ledger, value as LedgerEvent)).rejects.toThrow();
+    expect(await ledger.read()).toHaveLength(3);
+  });
+
   it("serializes concurrent appends without losing one", async () => {
     await Promise.all([1, 2, 3, 4, 5].map((index) => append(new ApprovalLedger(root), event(index))));
-    expect((await new ApprovalLedger(root).read()).map((value) => value.revision).sort()).toEqual([1, 2, 3, 4, 5]);
+    expect((await new ApprovalLedger(root).read()).map((value) => value.kind === "approval" ? value.revision : 0).sort()).toEqual([1, 2, 3, 4, 5]);
   });
 });

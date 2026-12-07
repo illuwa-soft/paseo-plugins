@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { APPROVAL_POLICY } from "../../shared/approval";
+import { MARKET_API_BASE } from "../../shared/contracts";
 
 /**
  * near-market.canonical-json.v1: the serialization every approval hash is computed over.
@@ -80,6 +81,14 @@ export function wireBody(fields: BidFields): string {
 export function bidPath(jobId: string): string {
   return `jobs/${encodeURIComponent(jobId)}/bids`;
 }
+
+/**
+ * The absolute URL and Content-Type a bid is posted with (#78). Neither is part of the payload hash
+ * under approved-bid-v1: the hash binds the method, the path and the body hash, and these two are
+ * code constants. The submission writes both into its consume event before sending.
+ */
+export const BID_CONTENT_TYPE = "application/json";
+export function bidUrl(jobId: string): string { return `${MARKET_API_BASE}${bidPath(jobId)}`; }
 
 /**
  * The payload hash binds the candidate content, the request method, path and body hash, and the

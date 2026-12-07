@@ -143,6 +143,11 @@ export function createBinding(root: string) {
   return {
     /** The binding on show; null until the first check in this process. */
     current(): BindingRecord | null { return current; },
+    /**
+     * Whether `market` uses the same key as the client the binding was last checked with. False when
+     * nothing was checked yet or the client cannot compare keys; the key never leaves memory.
+     */
+    sameCredential(market: Market): boolean { return held !== null && held.sameCredential?.(market) === true; },
     /** Checks again when needed and writes the record; a write failure keeps the in-memory result. */
     async check(account: string, market: Market, evidence: Evidence[], now = Date.now()): Promise<BindingRecord | null> {
       const self = selfAgent(evidence);

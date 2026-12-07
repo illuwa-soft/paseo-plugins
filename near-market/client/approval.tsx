@@ -7,6 +7,7 @@ import {
   APPROVAL_NOTE, approveLines, approveRequestOf, approvalStatusLines, DEFAULT_FORM, EMPTY_APPROVE_FORM, newConnectionId, prepareMessage, previewLines,
   reentryLine, refusalLines, SLA_HINT, termsOf, type ApprovalForm, type ApproveForm,
 } from "./approval-view";
+import { BidSubmit } from "./submission";
 
 type Colors = PluginSurfaceProps["theme"]["colors"];
 type Prepared = Extract<ApprovalPrepareResult, { status: "prepared" }>;
@@ -17,7 +18,8 @@ const CONNECTION_ID = newConnectionId();
 /**
  * The explicit approval of one prepared revision (#77): the operator types the amount and @handle
  * again and presses the approve button once. The server checks them with the nonce it issued to
- * this screen. There is no submit control: the bid itself belongs to a later, separately gated step.
+ * this screen. The bid itself is sent only from the separate submission section below (#78), which
+ * the server gates again and keeps off by default.
  */
 function ApprovalRecord({ handle, hostId, prepared, colors }: { handle: string; hostId: string; prepared: Prepared; colors: Colors }) {
   const approve = useRpc(approveApproval);
@@ -58,13 +60,15 @@ function ApprovalRecord({ handle, hostId, prepared, colors }: { handle: string; 
     </View>
     {error && <Text accessibilityRole="alert" style={{ fontSize: 12, color: colors.statusWarning }}>{error}</Text>}
     {result && approveLines(result).map((line, index) => <Text key={index} accessibilityRole="alert" style={{ fontSize: 12, lineHeight: 18, color: colors[line.tone] }}>{line.text}</Text>)}
+    <BidSubmit handle={handle} approvalId={prepared.approvalId} view={view} colors={colors}
+      onAttempt={(attempt) => setView((current) => current && current.eventId === attempt.approvalEventId ? { ...current, state: "consumed", attemptId: attempt.attemptId } : current)} />
   </View>;
 }
 
 /**
  * Approval preparation for one ready_draft research result (#76). It asks the server to read the job
  * again and store an approved-bid-v1 candidate, shows it read-only and offers the explicit approval
- * of that revision (#77). There is no submit control here.
+ * of that revision (#77). Submitting is in its own section (#78, `./submission`).
  */
 export function ApprovalPrepare({ handle, hostId, claimKey, colors }: { handle: string; hostId: string; claimKey: string; colors: Colors }) {
   const prepare = useRpc(prepareApproval);
