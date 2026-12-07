@@ -3,6 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { historyRpc, previewRpc } from "../shared/contracts";
 
 export const SCREEN_ID = "cleanup";
+/** The one display name: sidebar, screen header, settings tab. */
+export const CLEANUP_TITLE = "Paseo 세션 정리";
 export const PREVIEW_KEY = ["session-cleanup", "preview"] as const;
 export const HISTORY_KEY = ["session-cleanup", "history"] as const;
 
