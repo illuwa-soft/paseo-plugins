@@ -1,0 +1,4 @@
+{
+  "id": "vscode-open-remote",
+  "requirements": { "paseo": ">=0.13.0" }
+}

@@ -1,0 +1,34 @@
+{
+  "name": "vscode-open-remote",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Composer pill that opens a remote agent's working directory in VS Code, Cursor, or vscode.dev on tablet.",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --passWithNoTests"
+  },
+  "devDependencies": {
+    "@getpaseo/client": "0.18.1",
+    "@getpaseo/plugin": "0.18.1",
+    "@getpaseo/protocol": "0.18.1",
+    "@tanstack/react-query": "^5.90.11",
+    "@types/node": "^24.0.0",
+    "@types/react": "~19.2.0",
+    "react": "19.1.0",
+    "react-native": "0.81.5",
+    "typescript": "^5.9.3",
+    "zod": "^4.4.3",
+    "vitest": "^5.0.0"
+  },
+  "license": "MIT",
+  "author": "panrafal",
+  "homepage": "https://github.com/illuwa-soft/paseo-plugins/tree/main/vscode-open-remote",
+  "bugs": {
+    "url": "https://github.com/illuwa-soft/paseo-plugins/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/illuwa-soft/paseo-plugins.git",
+    "directory": "vscode-open-remote"
+  }
+}
