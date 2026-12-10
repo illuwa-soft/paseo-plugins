@@ -23,7 +23,7 @@ export const configSchema = z.object({
   handle: z.string().trim().min(1).default("illuwa-soft"),
   bitwardenFolder: z.string().trim().min(1).default("env/near_market/illuwa-soft"),
   bitwardenItem: z.string().trim().min(1).default("NEAR_MARKET_AAT"),
-  provider: z.string().trim().min(1).default("codex"),
+  provider: z.string().trim().min(1).default("claude"),
   model: z.string().trim().default(""),
   mode: z.string().trim().min(1).default("auto"),
   pollSeconds: z.number().int().min(30).max(3600).default(300),
