@@ -1,0 +1,8 @@
+{
+  "id": "trigger-preset",
+  "name": "모델 프리셋",
+  "description": "Switch the Paseo Hub triggers between model presets (opus, glm, normal)",
+  "requirements": {
+    "paseo": ">=0.18.0"
+  }
+}

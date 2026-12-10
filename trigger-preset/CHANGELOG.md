@@ -1,0 +1,9 @@
+# Changelog
+
+## [0.1.0]
+
+- First version: a "모델 프리셋" screen that shows which preset the running Hub triggers match,
+  previews a switch (which triggers change, plus `paseo hub deploy --dry-run`) and deploys it after a
+  confirmation. Every switch keeps the export it started from under `~/paseo-hub-backups/`, refuses to
+  run when the Hub changed since the preview, and reads the Hub back afterwards.
+- The `trigger-preset` CLI and `trigger-presets.yml` moved here from `illuwa-soft/paseo-hub`.

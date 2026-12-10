@@ -1,0 +1,487 @@
+#!/usr/bin/env python3
+"""Read a Hub export; rewrite only run.agent fields in a new local copy.
+
+--from is the directory passed to `paseo hub export` (direct *.yml files).
+The preset reader accepts block mappings/lists and flow mappings/lists with
+plain, quoted, boolean, integer and null scalars. It deliberately rejects YAML
+anchors, tags, aliases and other unsupported forms instead of guessing.
+Trigger envelopes remain opaque; only block mapping structure and the managed
+agent scalar fields (FIELDS) are interpreted. Literal/folded prompt bodies are skipped.
+`sessions` is read-only: it lists live owner sessions whose provider/model differ
+from a preset, via `paseo agent ls` and per-candidate `paseo agent inspect`.
+"""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import difflib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+
+class Invalid(ValueError):
+    pass
+
+
+# Canonical order of the managed run.agent scalar fields.
+FIELDS = ('provider', 'model', 'thinkingOptionId', 'mode')
+
+
+def uncomment(text):
+    """Strip YAML comments while respecting quoted strings."""
+    quote = None
+    escape = False
+    for i, char in enumerate(text):
+        if escape:
+            escape = False
+        elif quote == '"' and char == '\\':
+            escape = True
+        elif char == quote:
+            quote = None
+        elif quote is None and char in "\"'":
+            quote = char
+        elif quote is None and char == '#' and (i == 0 or text[i - 1].isspace()):
+            return text[:i].rstrip()
+    if quote:
+        raise Invalid('닫히지 않은 따옴표')
+    return text.rstrip()
+
+
+def split_flow(text):
+    parts, start, stack, quote, escape = [], 0, [], None, False
+    for i, char in enumerate(text):
+        if escape:
+            escape = False
+        elif quote:
+            if char == '\\' and quote == '"':
+                escape = True
+            elif char == quote:
+                quote = None
+        elif char in "\"'":
+            quote = char
+        elif char in '[{':
+            stack.append(char)
+        elif char in ']}':
+            if not stack or stack.pop() != {']': '[', '}': '{'}[char]:
+                raise Invalid('잘못된 flow YAML')
+        elif char == ',' and not stack:
+            parts.append(text[start:i].strip())
+            start = i + 1
+    if stack or quote:
+        raise Invalid('닫히지 않은 flow YAML')
+    parts.append(text[start:].strip())
+    return parts
+
+
+def scalar(text):
+    text = text.strip()
+    if not text:
+        raise Invalid('빈 값')
+    if text[0] in '[{':
+        closing = ']' if text[0] == '[' else '}'
+        if not text.endswith(closing):
+            raise Invalid('닫히지 않은 flow YAML')
+        items = split_flow(text[1:-1]) if text[1:-1].strip() else []
+        if text[0] == '[':
+            return [scalar(item) for item in items]
+        result = {}
+        for item in items:
+            key, value = pair(item)
+            if key in result:
+                raise Invalid('중복 키: ' + key)
+            result[key] = scalar(value)
+        return result
+    if text.startswith('"'):
+        try:
+            value = json.loads(text)
+        except ValueError as error:
+            raise Invalid('잘못된 문자열: ' + text) from error
+        if not isinstance(value, str):
+            raise Invalid('문자열 필요')
+        return value
+    if text.startswith("'"):
+        if not text.endswith("'") or re.search(r"(?<!')'(?!')", text[1:-1]):
+            raise Invalid('잘못된 문자열: ' + text)
+        return text[1:-1].replace("''", "'")
+    if text in ('null', '~'):
+        return None
+    if text in ('true', 'false'):
+        return text == 'true'
+    if re.fullmatch(r'-?\d+', text):
+        return int(text)
+    if re.search(r'[\[\]{}\n\r]', text) or text[0] in '&*!>|%@`' or ': ' in text:
+        raise Invalid('지원하지 않는 YAML 값: ' + text)
+    return text
+
+
+def pair(text):
+    match = re.fullmatch(r'([A-Za-z0-9_.-]+):(?:\s+(.*)|$)', text)
+    if not match:
+        raise Invalid('지원하지 않는 mapping 형식: ' + text)
+    return match[1], match[2] or ''
+
+
+def read_presets(path):
+    records = []
+    pending = ''
+    for number, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
+        if '\t' in line[:len(line) - len(line.lstrip())]:
+            raise Invalid('들여쓰기에 tab 사용 불가')
+        clean = uncomment(line).strip()
+        if not clean:
+            continue
+        if pending:
+            pending += ' ' + clean
+        else:
+            indent = len(line) - len(line.lstrip(' '))
+            pending, first = clean, number
+        # Flow containers can span lines (as in the shipped whitelist).
+        try:
+            split_flow(pending)
+        except Invalid:
+            continue
+        records.append((indent, pending, first))
+        pending = ''
+    if pending:
+        raise Invalid('닫히지 않은 YAML')
+
+    def block(index, indent):
+        sequence = records[index][1].startswith('- ')
+        result = [] if sequence else {}
+        while index < len(records) and records[index][0] == indent:
+            _, text, number = records[index]
+            index += 1
+            if sequence:
+                if not text.startswith('- '):
+                    raise Invalid('목록과 mapping 혼용')
+                result.append(scalar(text[2:]))
+            else:
+                key, value = pair(text)
+                if key in result:
+                    raise Invalid(f'{path}:{number}: 중복 키: {key}')
+                if value:
+                    result[key] = scalar(value)
+                elif index < len(records) and records[index][0] > indent:
+                    result[key], index = block(index, records[index][0])
+                else:
+                    result[key] = None
+            if index < len(records) and records[index][0] > indent:
+                raise Invalid(f'{path}:{records[index][2]}: 예상 밖 들여쓰기')
+        return result, index
+
+    if not records or records[0][0] != 0:
+        raise Invalid('프리셋 최상위 mapping 필요')
+    data, end = block(0, 0)
+    if end != len(records):
+        raise Invalid('예상 밖 들여쓰기')
+    return validate_presets(data)
+
+
+def keys(value, required, optional=()):
+    if not isinstance(value, dict):
+        raise Invalid('mapping 필요: ' + ', '.join(required))
+    missing = set(required) - value.keys()
+    unknown = value.keys() - set(required) - set(optional)
+    if missing or unknown:
+        raise Invalid('누락 키: ' + ', '.join(sorted(missing)) + '; 알 수 없는 키: ' + ', '.join(sorted(unknown)))
+
+
+def agent_values(value):
+    keys(value, ('provider', 'mode'), ('model', 'thinkingOptionId'))
+    if any(not isinstance(v, str) or not v.strip() for v in value.values()):
+        raise Invalid('agent 값은 비어 있지 않은 문자열이어야 합니다')
+    if value['provider'] == 'claude-code-review':
+        raise Invalid('claude-code-review는 리뷰 전용 agent 지시와 충돌하므로 거부합니다')
+    if (value['provider'], value['mode']) not in (('claude', 'auto'), ('claude', 'bypassPermissions'),
+                                                  ('glm-hub', 'bypassPermissions')):
+        raise Invalid('허용하지 않는 provider·mode 조합')
+    return value
+
+
+def validate_presets(data):
+    keys(data, ('version', 'claude_smoke', 'roles', 'presets'))
+    if type(data['version']) is not int or data['version'] != 1:
+        raise Invalid('version은 1이어야 합니다')
+    smoke = data['claude_smoke']
+    keys(smoke, ('passed', 'evidence'))
+    if type(smoke['passed']) is not bool or (smoke['evidence'] is not None and not isinstance(smoke['evidence'], str)):
+        raise Invalid('claude_smoke: passed는 boolean, evidence는 문자열 또는 null이어야 합니다')
+    keys(data['roles'], ('owner', 'review'))
+    seen = set()
+    for role, names in data['roles'].items():
+        if not isinstance(names, list) or not names:
+            raise Invalid(role + ': 비어 있지 않은 화이트리스트 필요')
+        for name in names:
+            if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', name):
+                raise Invalid(role + ': 잘못된 트리거 이름')
+            if name in seen:
+                raise Invalid('화이트리스트 중복: ' + name)
+            seen.add(name)
+    if not isinstance(data['presets'], dict) or not data['presets']:
+        raise Invalid('presets mapping 필요')
+    for name, preset in data['presets'].items():
+        keys(preset, ('owner', 'review'))
+        for values in preset.values():
+            agent_values(values)
+    return data
+
+
+def read_trigger(path):
+    raw = path.read_bytes()
+    lines = raw.decode('utf-8').splitlines(keepends=True)
+    stack, seen, fields = [], set(), {}
+    literal_indent = None
+    agent_indent = None
+    name = None
+    for index, line in enumerate(lines):
+        body = line.rstrip('\r\n')
+        indent = len(body) - len(body.lstrip(' '))
+        if not body.strip() or body.lstrip().startswith('#'):
+            continue
+        if literal_indent is not None:
+            if indent > literal_indent:
+                continue
+            literal_indent = None
+        if '\t' in body[:indent + 1]:
+            raise Invalid(f'{path}:{index + 1}: tab 들여쓰기')
+        clean = uncomment(body.strip())
+        while stack and indent <= stack[-1][0]:
+            stack.pop()
+        # Non-mapping envelope content is opaque; run.agent is strict below.
+        match = re.fullmatch(r'([A-Za-z0-9_.-]+):(?:\s+(.*)|$)', clean)
+        context = tuple(item[1] for item in stack)
+        if not match:
+            if context[:2] == ('run', 'agent') or clean.startswith(('"run"', "'run'", '"agent"', "'agent'")):
+                raise Invalid(f'{path}:{index + 1}: 지원하지 않는 run.agent 형식')
+            continue
+        key, value = match[1], match[2] or ''
+        identity = context + (key,)
+        if identity in seen:
+            raise Invalid(f'{path}:{index + 1}: 중복 키: {".".join(identity)}')
+        seen.add(identity)
+        if identity == ('name',):
+            name = scalar(value)
+        if identity in (('run',), ('run', 'agent')) and value:
+            raise Invalid(f'{path}:{index + 1}: run.agent는 블록 mapping이어야 합니다')
+        if identity == ('run', 'agent'):
+            agent_indent = indent
+        if context == ('run', 'agent'):
+            if key not in FIELDS or not value:
+                raise Invalid(f'{path}:{index + 1}: 예상 밖 run.agent 키 또는 값: {key}')
+            fields[key] = (index, indent, scalar(value))
+        elif context[:2] == ('run', 'agent'):
+            raise Invalid(f'{path}:{index + 1}: run.agent 중첩 불가')
+        if re.fullmatch(r'[|>][+-]?[1-9]?|[|>][1-9][+-]?', value):
+            literal_indent = indent
+        if not value:
+            stack.append((indent, key))
+    if name != path.stem:
+        raise Invalid(f'{path}: name과 파일 이름 불일치')
+    if agent_indent is None or not fields:
+        raise Invalid(f'{path}: run.agent 없음')
+    values = agent_values({key: field[2] for key, field in fields.items()})
+    if len({field[1] for field in fields.values()}) != 1:
+        raise Invalid(f'{path}: run.agent 들여쓰기 불일치')
+    return raw, lines, fields, values
+
+
+def rewrite(document, values):
+    raw, lines, fields, current = document
+    if current == values:
+        return raw
+    ordered = sorted(field[0] for field in fields.values())
+    indent = ' ' * next(iter(fields.values()))[1]
+    newline = '\r\n' if lines[ordered[0]].endswith('\r\n') else '\n'
+    # JSON strings are valid YAML scalars and avoid accidental YAML syntax.
+    def render(key):
+        value = values[key]
+        encoded = value if re.fullmatch(r'[A-Za-z0-9_.-]+', value) else json.dumps(value, ensure_ascii=False)
+        return indent + key + ': ' + encoded
+    # Field lines take the canonical order and mode keeps the last line. Surplus
+    # lines are dropped; extra fields join the line before mode.
+    rendered = [render(key) for key in FIELDS if key in values]
+    head, tail = rendered[:-1], rendered[-1]
+    keep = len(ordered) - 2
+    replacements = head[:keep] + [newline.join(head[keep:])] + [tail]
+    replacements = [text for text in replacements if text]
+    replacements[-1:-1] = [''] * (len(ordered) - len(replacements))
+    # Keep intervening comments/blank lines exactly; replace only field lines.
+    for index, text in zip(ordered, replacements):
+        ending = newline if lines[index].endswith('\n') else ''
+        lines[index] = text + ending if text else ''
+    return ''.join(lines).encode('utf-8')
+
+
+def export_files(source):
+    if not source.is_dir() or source.is_symlink():
+        raise Invalid('--from은 실제 export 디렉터리여야 합니다')
+    for path in source.rglob('*'):
+        if path.is_symlink():
+            raise Invalid('symlink 거부: ' + str(path))
+        if not path.is_dir() and not path.is_file():
+            raise Invalid('일반 파일이 아님: ' + str(path))
+    return {path.stem: path for path in sorted(source.glob('*.yml'))}
+
+
+# 'question' is OpenCode's tool. OpenCode is archived (paseo-host#420), but a live old session may still hold one;
+# drop it once no live owner session reports provider opencode-*.
+QUESTION_TOOLS = ('AskUserQuestion', 'question')
+OWNER_STATE_LABELS = ('software-factory.issue-state', 'software-factory.pr-state')
+
+
+class LookupFailed(Exception):
+    pass
+
+
+def paseo_json(paseo, args, what):
+    """Read-only boundary to the daemon; tests replace `paseo` with a fixture-backed fake."""
+    try:
+        result = subprocess.run([paseo, *args], capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise LookupFailed(f'{what}: {error}') from error
+    if result.returncode != 0:
+        raise LookupFailed(f'{what}: 종료 코드 {result.returncode}: {(result.stderr or result.stdout).strip()}')
+    try:
+        return json.loads(result.stdout)
+    except ValueError as error:
+        raise LookupFailed(f'{what}: JSON이 아닌 출력') from error
+
+
+def sessions(config, preset_name, paseo):
+    if preset_name not in config['presets']:
+        raise Invalid('없는 프리셋: ' + preset_name)
+    preset = config['presets'][preset_name]
+    listed = paseo_json(paseo, ['agent', 'ls', '-a', '--global', '--json'], '에이전트 목록 조회 실패')
+    if not isinstance(listed, list) or not all(isinstance(a, dict) and isinstance(a.get('id'), str) for a in listed):
+        raise LookupFailed('에이전트 목록 조회 실패: id가 있는 목록이 아닙니다')
+    # Owner triggers write issue-state/pr-state on their first step; review-trigger and
+    # Factory sessions never do, so those labels separate owner sessions from the rest.
+    candidates = [a for a in listed if isinstance(a.get('labels'), dict) and a['labels'].get('software-factory.target')
+                  and any(a['labels'].get(key) for key in OWNER_STATE_LABELS)]
+
+    def inspect(item):
+        what = '질문 여부 조회 실패: ' + item['id']
+        record = paseo_json(paseo, ['agent', 'inspect', item['id'], '--json'], what)
+        if not isinstance(record, dict) or not isinstance(record.get('PendingPermissions'), list) \
+                or not all(isinstance(p, dict) for p in record['PendingPermissions']) \
+                or not isinstance(record.get('Archived'), bool) or not isinstance(record.get('Provider'), str) \
+                or not isinstance(record.get('Status'), str):
+            raise LookupFailed(what + ': PendingPermissions·Archived·Provider·Status 없음')
+        return item, record
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        inspected = list(pool.map(inspect, candidates))
+    rows = []
+    for item, record in inspected:
+        questions = [p.get('id') for p in record['PendingPermissions'] if p.get('tool') in QUESTION_TOOLS]
+        # docs/hub-triggers.md: live owner = not archived and (running or an unanswered question).
+        if record['Archived'] or not (record['Status'] == 'running' or questions):
+            continue
+        # #171: PR owner sessions (pr-state only) run on code-review, which is in the review role.
+        labels = item['labels']
+        role = 'review' if labels.get('software-factory.pr-state') and not labels.get('software-factory.issue-state') else 'owner'
+        current = preset[role]
+        if record['Provider'] == current['provider'] and ('model' not in current or record.get('Model') == current['model']):
+            continue
+        rows.append((str(record.get('CreatedAt') or ''), item['id'], item['labels'], record, questions))
+    print(f'현재 프리셋 {preset_name} owner(이슈 담당): ' + json.dumps(preset['owner'], ensure_ascii=False, sort_keys=True))
+    print(f'현재 프리셋 {preset_name} review(PR 담당): ' + json.dumps(preset['review'], ensure_ascii=False, sort_keys=True))
+    for _, agent_id, labels, record, questions in sorted(rows, key=lambda row: row[:2]):
+        print(f"{agent_id} kind={labels.get('software-factory.kind')} target={labels['software-factory.target']} "
+              f"provider={record['Provider']} model={record.get('Model')} status={record.get('Status')} "
+              f"미답변 질문=" + (f"있음({', '.join(map(str, questions))})" if questions else '없음'))
+    print(f'이전 provider/model로 살아 있는 담당 세션 {len(rows)}건 (담당 후보 {len(candidates)}개 조회)')
+    return 0
+
+
+def execute(args):
+    config = read_presets(args.presets)
+    if args.command == 'sessions':
+        return sessions(config, args.preset, args.paseo)
+    source = args.source.absolute()
+    files = export_files(source)
+    names = {name: role for role, names in config['roles'].items() for name in names}
+    missing = names.keys() - files.keys()
+    if missing:
+        raise Invalid('화이트리스트 트리거 없음: ' + ', '.join(sorted(missing)))
+    documents = {name: read_trigger(files[name]) for name in sorted(names)}
+    if args.command == 'status':
+        for name, document in documents.items():
+            values = document[3]
+            print(f'{names[name]} {name}: ' + json.dumps(values, ensure_ascii=False, sort_keys=True))
+        matches = [preset for preset, roles in config['presets'].items()
+                   if all(documents[name][3] == roles[role] for name, role in names.items())]
+        print('일치 프리셋: ' + ', '.join(matches) if matches else '일치 프리셋 없음')
+        for name in sorted(files.keys() - names.keys()):
+            print('관리 밖: ' + name)
+        return 0
+    if args.preset not in config['presets']:
+        raise Invalid('없는 프리셋: ' + args.preset)
+    preset = config['presets'][args.preset]
+    smoke = config['claude_smoke']
+    if any(v['provider'] == 'claude' for v in preset.values()) and not (smoke['passed'] and smoke['evidence'] and smoke['evidence'].strip()):
+        raise Invalid('claude_smoke 게이트 닫힘: passed: true와 비어 있지 않은 evidence 필요')
+    if args.out:
+        out = args.out.absolute()
+        if os.path.lexists(out):
+            raise Invalid('--out이 이미 존재합니다')
+        if source.resolve() in out.resolve().parents:
+            raise Invalid('--out은 --from 안에 둘 수 없습니다')
+        if not out.parent.is_dir():
+            raise Invalid('--out 부모 디렉터리가 없습니다')
+    changes = {}
+    for name, document in documents.items():
+        result = rewrite(document, preset[names[name]])
+        if result != document[0]:
+            changes[files[name].name] = result
+    if args.check:
+        print('불일치' if changes else '일치')
+        return 1 if changes else 0
+    if not changes:
+        print('no-op: 이미 일치합니다')
+        return 0
+    # Reserve exclusively; a concurrent creator must never be overwritten/removed.
+    out.mkdir()
+    try:
+        shutil.copytree(source, out, dirs_exist_ok=True)
+        for filename, result in changes.items():
+            (out / filename).write_bytes(result)
+    except BaseException:
+        shutil.rmtree(out)
+        raise
+    for filename, result in changes.items():
+        before = (source / filename).read_bytes().decode('utf-8').splitlines(keepends=True)
+        after = result.decode('utf-8').splitlines(keepends=True)
+        sys.stdout.writelines(difflib.unified_diff(before, after, fromfile=filename, tofile=filename))
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--presets', type=Path, default=Path(__file__).resolve().parents[1] / 'trigger-presets.yml',
+                        help='프리셋 정의 (기본: 프로그램과 함께 있는 trigger-presets.yml)')
+    sub = parser.add_subparsers(dest='command', required=True)
+    status = sub.add_parser('status')
+    status.add_argument('--from', dest='source', type=Path, required=True, help='export의 *.yml 디렉터리')
+    apply = sub.add_parser('apply')
+    apply.add_argument('preset')
+    apply.add_argument('--from', dest='source', type=Path, required=True)
+    output = apply.add_mutually_exclusive_group(required=True)
+    output.add_argument('--out', type=Path)
+    output.add_argument('--check', action='store_true')
+    listing = sub.add_parser('sessions', help='이전 provider/model로 살아 있는 담당 세션 목록 (읽기 전용)')
+    listing.add_argument('preset')
+    listing.add_argument('--paseo', default='paseo', help='paseo 실행 파일 (기본: PATH의 paseo)')
+    args = parser.parse_args()
+    try:
+        return execute(args)
+    except (Invalid, LookupFailed, OSError, UnicodeError) as error:
+        print('오류: ' + str(error), file=sys.stderr)
+        return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())

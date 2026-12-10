@@ -1,0 +1,37 @@
+{
+  "name": "@illuwa-soft/paseo-trigger-preset",
+  "version": "0.1.0",
+  "description": "Paseo plugin: switch the Hub triggers between model presets, with the trigger-preset CLI",
+  "license": "MIT",
+  "type": "module",
+  "files": [
+    "paseo-plugin.json",
+    "trigger-presets.yml",
+    "index.client.tsx",
+    "index.server.ts",
+    "client/",
+    "server/",
+    "shared/",
+    "scripts/",
+    "CHANGELOG.md",
+    "!**/*.test.ts"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run && python3 -B -m unittest discover -s tests -v"
+  },
+  "devDependencies": {
+    "@getpaseo/client": "0.18.1",
+    "@getpaseo/plugin": "0.18.1",
+    "@getpaseo/protocol": "0.18.1",
+    "@tanstack/react-query": "^5.103.2",
+    "@types/node": "^26.5.0",
+    "@types/react": "~19.2.0",
+    "react": "19.1.0",
+    "react-native": "0.81.5",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.0",
+    "zod": "^4.5.4"
+  },
+  "private": true
+}
