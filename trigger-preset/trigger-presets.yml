@@ -1,0 +1,20 @@
+version: 1
+claude_smoke:
+  passed: true
+  evidence: https://github.com/illuwa-soft/paseo-hub/blob/main/docs/claude-smoke-validation.md
+roles:
+  owner: [implement, paseo-hub-issue-owner, paseo-host-issue-owner, taskmarket-decision]
+  review: [code-review, paseo-hub-pr-owner, paseo-host-pr-owner, cf-paseo-hub-ledger-pr-owner,
+           paseo-hub-review-pr-created, paseo-hub-review-pr-ready-for-review, paseo-hub-review-pr-synchronized,
+           paseo-host-review-pr-created, paseo-host-review-pr-ready-for-review, paseo-host-review-pr-synchronized]
+presets:
+  opus:
+    owner: {provider: claude, model: claude-opus-5-5, mode: bypassPermissions}
+    review: {provider: claude, model: claude-opus-5-5, mode: bypassPermissions}
+  # glm-hub: paseo-host 설치기가 등록하는 GLM 코딩플랜 provider. model opus는 GLM 모델로 대응된다(~/.paseo/glm.env).
+  glm:
+    owner: {provider: glm-hub, model: opus, thinkingOptionId: max, mode: bypassPermissions}
+    review: {provider: glm-hub, model: opus, thinkingOptionId: max, mode: bypassPermissions}
+  normal:
+    owner: {provider: glm-hub, model: opus, thinkingOptionId: max, mode: bypassPermissions}
+    review: {provider: claude, model: claude-opus-5-5, mode: bypassPermissions}
