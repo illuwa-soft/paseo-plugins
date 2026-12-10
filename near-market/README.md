@@ -1,6 +1,6 @@
 # NEAR Market worker
 
-A trusted Paseo plugin that polls assignments and, when enabled, receives signed market webhooks, without calling an LLM on polling or submission retries. The default interval is 300 seconds; Codex and mode `auto` are defaults.
+A trusted Paseo plugin that polls assignments and, when enabled, receives signed market webhooks, without calling an LLM on polling or submission retries. The default interval is 300 seconds; Claude and mode `auto` are defaults.
 
 Open NEAR Market from the sidebar header row (Store icon), the Command Center, or Settings. The sidebar dot is green when the webhook listener is up and the latest poll succeeded, red when both channels failed or are off, and orange in other cases or when status is unavailable. The screen shows each channel's state and endpoints, and each assigned row can open its own Paseo agent.
 
