@@ -28,7 +28,6 @@ export type PresetsOptions = {
   /** Where `scripts/trigger-preset` is. */
   pluginDirectory: () => Promise<string>;
   backupRoot?: string;
-  now?: () => Date;
 };
 
 /** Paseo runs the server half from memory, so only the daemon knows the plugin's directory. */
@@ -51,7 +50,7 @@ export function parseStatus(text: string): HubStatus {
       status.triggers.push({
         role: trigger[1] === "owner" ? "owner" : "review",
         name: trigger[2] ?? "",
-        agent: [agent.provider, agent.model, agent.thinkingOptionId].filter(Boolean).join(" · "),
+        agent: [agent.provider, agent.model, agent.thinkingOptionId, agent.mode].filter(Boolean).join(" · "),
       });
     } else if (matches) status.matches = (matches[1] ?? "").split(", ");
     else if (unmanaged) status.unmanaged.push(unmanaged[1] ?? "");
@@ -95,7 +94,6 @@ async function step<T>(label: string, work: Promise<T>): Promise<T> {
 export function createPresets(options: PresetsOptions) {
   const { run } = options;
   const backupRoot = options.backupRoot ?? join(homedir(), "paseo-hub-backups");
-  const now = options.now ?? (() => new Date());
   let switching = false;
 
   async function cli(args: string[]): Promise<string> {
@@ -152,7 +150,7 @@ export function createPresets(options: PresetsOptions) {
   }
 
   async function backUp(from: string): Promise<string> {
-    const stamp = now().toISOString().replace(/[-:.]/g, "").replace("T", "-");
+    const stamp = new Date().toISOString().replace(/[-:.]/g, "").replace("T", "-");
     const backup = join(backupRoot, `${stamp}-trigger-preset`);
     await mkdir(backupRoot, { recursive: true });
     await cp(from, backup, { recursive: true, errorOnExist: true, force: false });
@@ -195,7 +193,7 @@ export function createPresets(options: PresetsOptions) {
           if (plan.changes.length === 0) return { status: "error", message: "이미 이 프리셋입니다." };
 
           const backup = await step("백업", backUp(plan.before));
-          const note = `전환 전 트리거: ${backup}\n복구: 그 안의 *.yml을 빈 폴더의 .paseo/triggers/에 복사하고 paseo hub deploy`;
+          const note = `전환 전 트리거: ${backup}\n복구: 그 안의 *.yml을 빈 폴더의 .paseo/triggers/에 복사하고 paseo hub deploy --hub ${HUB_ORIGIN}`;
           try {
             await step("Hub deploy", run("paseo", ["hub", "deploy", "--hub", HUB_ORIGIN, "--json"], plan.project));
             const readBack = join(scratch, "readback");

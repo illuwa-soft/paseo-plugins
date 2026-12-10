@@ -10,11 +10,9 @@ export const presetSchema = z.enum(PRESETS);
 export type Preset = z.infer<typeof presetSchema>;
 
 const failureSchema = z.object({ status: z.literal("error"), message: z.string() });
-export type Failure = z.infer<typeof failureSchema>;
 
-/** One managed trigger's `run.agent`, as `provider · model · thinking`. */
+/** One managed trigger's `run.agent`, as `provider · model · thinking · mode`. */
 export const triggerSchema = z.object({ role: z.enum(["owner", "review"]), name: z.string(), agent: z.string() });
-export type Trigger = z.infer<typeof triggerSchema>;
 
 export const statusSchema = z.object({
   /** Presets every managed trigger matches; empty when the Hub runs a mix of its own. */

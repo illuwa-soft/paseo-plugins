@@ -71,9 +71,18 @@ test("a preview lists every change and deploys nothing", async () => {
   expect(result.status === "ok" && result.changes.map((change) => change.name)).toEqual(
     ["implement", "paseo-host-issue-owner", "paseo-hub-issue-owner", "taskmarket-decision"],
   );
-  expect(result.status === "ok" && result.changes[0]).toMatchObject({ before: "claude · claude-opus-5-5", after: "glm-hub · opus · max" });
+  expect(result.status === "ok" && result.changes[0]).toMatchObject({ before: "claude · claude-opus-5-5 · bypassPermissions", after: "glm-hub · opus · max · bypassPermissions" });
   expect(deploys.every((args) => args.includes("--dry-run"))).toBe(true);
   expect(await previewed("opus")).not.toBe("");
+});
+
+test("a trigger that differs only in permission mode is shown and switched", async () => {
+  await writeFile(join(hub, "code-review.yml"), trigger("code-review").replace("bypassPermissions", "auto"));
+  expect(await presets().preview("opus")).toMatchObject({
+    status: "ok",
+    changes: [{ name: "code-review", before: "claude · claude-opus-5-5 · auto", after: "claude · claude-opus-5-5 · bypassPermissions" }],
+  });
+  expect(await presets().switchTo("opus", await previewed("opus"))).toMatchObject({ status: "ok", changed: 1 });
 });
 
 test("a switch deploys only the changed files, keeps a backup and can be reversed", async () => {

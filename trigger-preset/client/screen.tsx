@@ -79,7 +79,7 @@ function ConfirmModal({ preset, theme, compact, onClose, onSwitched }: {
         {plan && !preview.isFetching ? (
           <>
             <Text style={styles.text}>
-              {plan.changes.length === 0 ? "이미 이 프리셋입니다." : `운영 트리거 ${plan.changes.length}개의 모델이 바뀝니다.`}
+              {plan.changes.length === 0 ? "이미 이 프리셋입니다." : `운영 트리거 ${plan.changes.length}개의 모델 설정이 바뀝니다.`}
             </Text>
             {plan.changes.map((item) => (
               <View key={item.name} style={styles.item}>
