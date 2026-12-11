@@ -11,7 +11,7 @@ Plugins for [Paseo](https://paseo.sh). One folder per plugin, each self-containe
 | [`model-pricing/`](model-pricing) | `model-pricing` | One sidebar table of what every model costs, across Anthropic, OpenAI, Fireworks AI, Ollama Cloud and OpenRouter, with the context window and capabilities beside each price. |
 | [`firstmate/`](firstmate) | `firstmate` | Talk to one first mate agent and it runs a crew of worker agents, each in its own git worktree, with a sidebar board of the crew beside the conversation. A Paseo-native take on [firstmate](https://github.com/kunchenguid/firstmate). |
 | [`browser-only/`](browser-only) | `paseo-browser-only` | 이 포크 전용. 모든 Paseo agent에 Paseo 브라우저를 먼저 쓰라는 지침을 넣고, Claude Code·Codex에는 브라우저 차단 훅을 켭니다. npm에 배포하지 않습니다. |
-| [`trigger-preset/`](trigger-preset) | `trigger-preset` | 이 포크 전용. Paseo Hub 트리거의 모델 프리셋(opus·glm·normal)을 보고 전환합니다. `trigger-preset` CLI도 여기 있습니다. npm에 배포하지 않습니다. |
+| [`trigger-preset/`](trigger-preset) | `trigger-preset` | 이 포크 전용. Paseo Hub 트리거의 모델 프리셋(claude·glm·normal)을 보고 전환합니다. `trigger-preset` CLI도 여기 있습니다. npm에 배포하지 않습니다. |
 | [`vscode-open-remote/`](vscode-open-remote) | `vscode-open-remote` | [panrafal/paseo-plugins](https://github.com/panrafal/paseo-plugins/tree/main/vscode-open-remote)에서 옮긴 수정본. composer 위 Editor 버튼으로 agent 작업 폴더를 VS Code Remote-SSH·Cursor·vscode.dev로 엽니다. npm에 배포하지 않습니다. |
 
 ## Install

@@ -24,8 +24,8 @@ GLM의 사고 수준은 `medium`이며 Z.ai는 이를 `high`로 [변환해 처�
 
 이미 실행 중인 세션은 바뀌지 않는다. 화면의 **이전 모델로 살아 있는 세션**에서 찾을 수 있다.
 
-[`illuwa-soft/paseo-hub`](https://github.com/illuwa-soft/paseo-hub)의 `.paseo/triggers/*.yml`은 `claude` 기준이다(paseo-hub#288).
-다른 프리셋을 오래 쓰려면 그 저장소의 YAML도 같은 값으로 바꾸는 PR을 낸다. 그러지 않으면 다음 저장소 deploy가 `claude`로 되돌린다.
+[`illuwa-soft/paseo-hub`](https://github.com/illuwa-soft/paseo-hub)의 `.paseo/triggers/*.yml`과 다른 프리셋을 쓰면 다음 저장소 deploy가 YAML 값으로 되돌린다(paseo-hub#288).
+그 프리셋을 오래 쓰려면 YAML도 같은 값으로 바꾸는 PR을 낸다.
 
 ## CLI
 
