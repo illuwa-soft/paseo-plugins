@@ -183,9 +183,9 @@ export function PresetScreen({ theme, layout }: PluginScreenProps) {
           </View>
         ))}
       </View>
-      {active !== undefined && active !== "opus" ? (
+      {active !== undefined ? (
         <Text style={styles.warning}>
-          illuwa-soft/paseo-hub 저장소의 트리거는 opus 기준입니다. 그 저장소에서 deploy하면 opus로 되돌아갑니다.
+          illuwa-soft/paseo-hub 저장소에서 deploy하면 그 저장소의 트리거 값으로 바뀝니다.
         </Text>
       ) : null}
       {status ? <TriggerList status={status} styles={styles} /> : null}

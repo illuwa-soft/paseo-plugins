@@ -176,14 +176,16 @@ class TriggerPresetTest(unittest.TestCase):
     def test_shipped_presets(self):
         # paseo-host#406에서 Codex 프리셋을 지웠고, #290에서 codex 자리를 glm이 대신한다.
         shipped = (ROOT / 'trigger-presets.yml').read_text()
+        sonnet = '{provider: claude, model: claude-sonnet-5-5, mode: bypassPermissions}'
         opus = '{provider: claude, model: claude-opus-5-5, mode: bypassPermissions}'
-        glm = '{provider: glm-hub, model: opus, thinkingOptionId: max, mode: bypassPermissions}'
+        haiku = '{provider: glm-hub, model: haiku, thinkingOptionId: medium, mode: bypassPermissions}'
+        glm = '{provider: glm-hub, model: opus, thinkingOptionId: medium, mode: bypassPermissions}'
         presets = re.sub(r'^ *#.*\n', '', shipped.split('presets:\n', 1)[1], flags=re.M)
         self.assertEqual(presets, ''.join(f'  {name}:\n    owner: {owner}\n    review: {review}\n' for name, owner, review in
-                                          (('opus', opus, opus), ('glm', glm, glm), ('normal', glm, opus))))
+                                          (('claude', sonnet, opus), ('glm', haiku, glm), ('normal', haiku, opus))))
         self.assertNotIn('codex', shipped)
 
-    def test_shipped_glm_and_normal_apply_and_return_to_opus(self):
+    def test_shipped_presets_round_trip_to_original_bytes(self):
         config = ROOT / 'trigger-presets.yml'
         roles = shipped_roles()
         source = self.base / 'shipped'
@@ -194,25 +196,37 @@ class TriggerPresetTest(unittest.TestCase):
             self.assertEqual(result.returncode, code, result.stderr)
             return result.stdout
 
+        plain = b'    provider: claude\n    mode: bypassPermissions\n'
+        sonnet = b'    provider: claude\n    model: claude-sonnet-5-5\n    mode: bypassPermissions\n'
         opus = b'    provider: claude\n    model: claude-opus-5-5\n    mode: bypassPermissions\n'
-        glm = b'    provider: glm-hub\n    model: opus\n    thinkingOptionId: max\n    mode: bypassPermissions\n'
-        for name in roles['owner'] + roles['review'] + ['smoke-hub']:
-            (source / (name + '.yml')).write_bytes(trigger(name).replace(
-                b'    provider: claude\n    mode: bypassPermissions\n', opus))
-        files = sorted(source.iterdir())
-        review = set(roles['review'])
-        for preset, unchanged in (('glm', {'smoke-hub'}), ('normal', {'smoke-hub'} | review)):
-            with self.subTest(preset=preset):
-                out, back = self.base / preset, self.base / (preset + '-back')
-                run('apply', preset, '--from', str(source), '--out', str(out))
-                for path in files:
-                    before = path.read_bytes()
-                    self.assertEqual((out / path.name).read_bytes(),
-                                     before if path.stem in unchanged else before.replace(opus, glm))
-                    self.assertTrue(path.stem in unchanged or before.count(opus) == 1, path.name)
-                self.assertIn(f'일치 프리셋: {preset}\n', run('status', '--from', str(out)))
-                run('apply', 'opus', '--from', str(out), '--out', str(back))
-                self.assertEqual(self.contents(source), self.contents(back))
+        haiku = b'    provider: glm-hub\n    model: haiku\n    thinkingOptionId: medium\n    mode: bypassPermissions\n'
+        glm = b'    provider: glm-hub\n    model: opus\n    thinkingOptionId: medium\n    mode: bypassPermissions\n'
+        agents = {'claude': (sonnet, opus), 'glm': (haiku, glm), 'normal': (haiku, opus)}
+        names = roles['owner'] + roles['review']
+
+        def expected(preset):
+            owner, review = agents[preset]
+            result = {name + '.yml': trigger(name).replace(plain, owner if name in roles['owner'] else review)
+                      for name in names}
+            result['smoke-hub.yml'] = trigger('smoke-hub')
+            return result
+
+        for key, value in expected('claude').items():
+            (source / key).write_bytes(value)
+        for start, middle in (('claude', 'glm'), ('claude', 'normal'), ('glm', 'normal'),
+                              ('glm', 'claude'), ('normal', 'claude'), ('normal', 'glm')):
+            with self.subTest(start=start, middle=middle):
+                first = self.base / f'{start}-{middle}-start'
+                there, back = self.base / f'{start}-{middle}-there', self.base / f'{start}-{middle}-back'
+                if start == 'claude':
+                    first = source
+                else:
+                    run('apply', start, '--from', str(source), '--out', str(first))
+                run('apply', middle, '--from', str(first), '--out', str(there))
+                self.assertEqual(self.contents(there), expected(middle))
+                self.assertIn(f'일치 프리셋: {middle}\n', run('status', '--from', str(there)))
+                run('apply', start, '--from', str(there), '--out', str(back))
+                self.assertEqual(self.contents(back), expected(start))
 
     def test_glm_is_not_blocked_by_the_claude_smoke_gate(self):
         glm = '{provider: glm-hub, model: opus, mode: bypassPermissions}'
@@ -357,7 +371,7 @@ class TriggerPresetTest(unittest.TestCase):
         names = sum(shipped_roles().values(), [])
         for name in names:
             (self.triggers / (name + '.yml')).write_bytes(trigger(name))
-        output = self.run_cli('apply', 'opus', '--check', code=1)
+        output = self.run_cli('apply', 'claude', '--check', code=1)
         self.assertNotIn('claude_smoke', output)
 
 

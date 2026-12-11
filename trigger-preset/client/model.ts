@@ -6,9 +6,9 @@ export const STATUS_KEY = ["trigger-preset", "status"] as const;
 
 /** What each preset assigns, in the words the captain uses. */
 export const PRESET_SUMMARY: Record<Preset, string> = {
-  opus: "구현과 리뷰를 모두 Claude Opus가 맡습니다.",
-  glm: "구현과 리뷰를 모두 GLM이 맡습니다.",
-  normal: "구현은 GLM, 리뷰는 Claude Opus가 맡습니다.",
+  claude: "구현은 Claude Sonnet, 리뷰는 Claude Opus가 맡습니다.",
+  glm: "구현은 GLM 5.3 Flash, 리뷰는 GLM 5.4가 맡습니다.",
+  normal: "구현은 GLM 5.3 Flash, 리뷰는 Claude Opus가 맡습니다.",
 };
 
 export const ROLE_LABEL = { owner: "구현·이슈 담당", review: "리뷰·PR 담당" } as const;

@@ -1,6 +1,6 @@
 {
   "name": "@illuwa-soft/paseo-trigger-preset",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Paseo plugin: switch the Hub triggers between model presets, with the trigger-preset CLI",
   "license": "MIT",
   "type": "module",
