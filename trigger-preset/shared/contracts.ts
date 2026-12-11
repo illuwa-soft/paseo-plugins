@@ -5,7 +5,7 @@ import { z } from "zod";
 export const HUB_ORIGIN = "https://paseo-hub.illuwa.click";
 
 /** In the order the screen shows them; `trigger-presets.yml` decides what each one means. */
-export const PRESETS = ["opus", "glm", "normal"] as const;
+export const PRESETS = ["claude", "glm", "normal"] as const;
 export const presetSchema = z.enum(PRESETS);
 export type Preset = z.infer<typeof presetSchema>;
 

@@ -12,6 +12,8 @@ import { createPresets, installedDirectory } from "./presets";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const exec = promisify(execFile);
 
+const OWNERS = ["implement", "paseo-host-issue-owner", "paseo-hub-issue-owner", "taskmarket-decision"];
+
 let base: string;
 let hub: string;
 let backupRoot: string;
@@ -33,7 +35,8 @@ const run: Run = async (command, args, cwd) => {
 const presets = () => createPresets({ run, pluginDirectory: async () => ROOT, backupRoot });
 
 function trigger(name: string): string {
-  return `name: ${name}\nenabled: true\nrun:\n  agent:\n    provider: claude\n    model: claude-opus-5-5\n    mode: bypassPermissions\n  prompt: |\n    hi\n`;
+  const model = OWNERS.includes(name) ? "claude-sonnet-5-5" : "claude-opus-5-5";
+  return `name: ${name}\nenabled: true\nrun:\n  agent:\n    provider: claude\n    model: ${model}\n    mode: bypassPermissions\n  prompt: |\n    hi\n`;
 }
 
 async function previewed(preset: (typeof PRESETS)[number]): Promise<string> {
@@ -62,7 +65,7 @@ test("the presets the screen offers are the ones the CLI knows", async () => {
 
 test("status reports the matching preset and what it leaves alone", async () => {
   const result = await presets().status();
-  expect(result).toMatchObject({ status: "ok", matches: ["opus"], unmanaged: ["smoke-hub"] });
+  expect(result).toMatchObject({ status: "ok", matches: ["claude"], unmanaged: ["smoke-hub"] });
   expect(result.status === "ok" && result.triggers).toHaveLength(14);
 });
 
@@ -71,18 +74,18 @@ test("a preview lists every change and deploys nothing", async () => {
   expect(result.status === "ok" && result.changes.map((change) => change.name)).toEqual(
     ["implement", "paseo-host-issue-owner", "paseo-hub-issue-owner", "taskmarket-decision"],
   );
-  expect(result.status === "ok" && result.changes[0]).toMatchObject({ before: "claude · claude-opus-5-5 · bypassPermissions", after: "glm-hub · opus · max · bypassPermissions" });
+  expect(result.status === "ok" && result.changes[0]).toMatchObject({ before: "claude · claude-sonnet-5-5 · bypassPermissions", after: "glm-hub · haiku · medium · bypassPermissions" });
   expect(deploys.every((args) => args.includes("--dry-run"))).toBe(true);
-  expect(await previewed("opus")).not.toBe("");
+  expect(await previewed("claude")).not.toBe("");
 });
 
 test("a trigger that differs only in permission mode is shown and switched", async () => {
   await writeFile(join(hub, "code-review.yml"), trigger("code-review").replace("bypassPermissions", "auto"));
-  expect(await presets().preview("opus")).toMatchObject({
+  expect(await presets().preview("claude")).toMatchObject({
     status: "ok",
     changes: [{ name: "code-review", before: "claude · claude-opus-5-5 · auto", after: "claude · claude-opus-5-5 · bypassPermissions" }],
   });
-  expect(await presets().switchTo("opus", await previewed("opus"))).toMatchObject({ status: "ok", changed: 1 });
+  expect(await presets().switchTo("claude", await previewed("claude"))).toMatchObject({ status: "ok", changed: 1 });
 });
 
 test("a switch deploys only the changed files, keeps a backup and can be reversed", async () => {
@@ -114,7 +117,7 @@ test("a second switch while one runs is refused", async () => {
   const first = shared.switchTo("glm", fingerprint);
   expect(await shared.switchTo("glm", fingerprint)).toMatchObject({ status: "error", message: "다른 전환이 진행 중입니다." });
   expect(await first).toMatchObject({ status: "ok", changed: 14 });
-  expect(await shared.switchTo("opus", await previewed("opus"))).toMatchObject({ status: "ok" });
+  expect(await shared.switchTo("claude", await previewed("claude"))).toMatchObject({ status: "ok" });
 });
 
 test("a failed or ineffective deploy names the step and the backup", async () => {

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0]
+
+- The `opus` preset is now called `claude`, and its owner role runs Claude Sonnet while review stays on
+  Claude Opus.
+- The `glm` and `normal` presets run their owner role on the `haiku` alias (GLM 5.3 Flash), and GLM
+  thinking effort drops from `max` to `medium`.
+
 ## [0.1.0]
 
 - First version: a "모델 프리셋" screen that shows which preset the running Hub triggers match,
