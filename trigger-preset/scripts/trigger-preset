@@ -397,6 +397,17 @@ def sessions(config, preset_name, paseo):
     return 0
 
 
+ENABLED = re.compile(rb'^enabled:[ \t]*([^ \t\r\n#]*)[ \t]*(?:#.*)?\r?$', re.M)
+
+
+def is_enabled(path):
+    """A trigger's top-level `enabled`; absent means enabled. Disabled triggers are neither shown nor rewritten."""
+    found = ENABLED.findall(path.read_bytes())
+    if len(found) > 1 or (found and found[0] not in (b'true', b'false')):
+        raise Invalid(f'{path}: enabled는 true 또는 false 한 줄이어야 합니다')
+    return not found or found[0] == b'true'
+
+
 def execute(args):
     config = read_presets(args.presets)
     if args.command == 'sessions':
@@ -407,16 +418,17 @@ def execute(args):
     missing = names.keys() - files.keys()
     if missing:
         raise Invalid('화이트리스트 트리거 없음: ' + ', '.join(sorted(missing)))
-    documents = {name: read_trigger(files[name]) for name in sorted(names)}
+    documents = {name: read_trigger(files[name]) for name in sorted(names) if is_enabled(files[name])}
     if args.command == 'status':
         for name, document in documents.items():
             values = document[3]
             print(f'{names[name]} {name}: ' + json.dumps(values, ensure_ascii=False, sort_keys=True))
         matches = [preset for preset, roles in config['presets'].items()
-                   if all(documents[name][3] == roles[role] for name, role in names.items())]
+                   if documents and all(documents[name][3] == roles[names[name]] for name in documents)]
         print('일치 프리셋: ' + ', '.join(matches) if matches else '일치 프리셋 없음')
         for name in sorted(files.keys() - names.keys()):
-            print('관리 밖: ' + name)
+            if is_enabled(files[name]):
+                print('관리 밖: ' + name)
         return 0
     if args.preset not in config['presets']:
         raise Invalid('없는 프리셋: ' + args.preset)

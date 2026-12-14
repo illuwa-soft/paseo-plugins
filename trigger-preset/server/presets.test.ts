@@ -69,6 +69,17 @@ test("status reports the matching preset and what it leaves alone", async () => 
   expect(result.status === "ok" && result.triggers).toHaveLength(14);
 });
 
+test("a disabled trigger is neither listed nor switched", async () => {
+  const disabled = trigger("taskmarket-decision").replace("enabled: true", "enabled: false");
+  await writeFile(join(hub, "taskmarket-decision.yml"), disabled);
+  await writeFile(join(hub, "smoke-hub.yml"), trigger("smoke-hub").replace("enabled: true", "enabled: false"));
+  const status = await presets().status();
+  expect(status).toMatchObject({ status: "ok", matches: ["claude"], unmanaged: [] });
+  expect(status.status === "ok" && status.triggers.map((t) => t.name)).not.toContain("taskmarket-decision");
+  expect(await presets().switchTo("normal", await previewed("normal"))).toMatchObject({ status: "ok", changed: 3 });
+  expect(await readFile(join(hub, "taskmarket-decision.yml"), "utf8")).toBe(disabled);
+});
+
 test("a preview lists every change and deploys nothing", async () => {
   const result = await presets().preview("normal");
   expect(result.status === "ok" && result.changes.map((change) => change.name)).toEqual(
