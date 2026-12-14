@@ -54,6 +54,15 @@ const sessionsResultSchema = z.discriminatedUnion("status", [
 ]);
 export type SessionsResult = z.infer<typeof sessionsResultSchema>;
 
+/** One saved Paseo agent profile on this daemon, as `provider · model · thinking · mode`. */
+export const profileSchema = z.object({ id: z.string(), name: z.string(), agent: z.string() });
+
+const profilesResultSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("ok"), profiles: z.array(profileSchema) }),
+  failureSchema,
+]);
+export type ProfilesResult = z.infer<typeof profilesResultSchema>;
+
 export const statusRpc = defineRpc({ name: "preset.status", input: z.object({}), output: statusResultSchema });
 export const previewRpc = defineRpc({
   name: "preset.preview",
@@ -70,3 +79,4 @@ export const sessionsRpc = defineRpc({
   input: z.object({ preset: presetSchema }),
   output: sessionsResultSchema,
 });
+export const profilesRpc = defineRpc({ name: "preset.profiles", input: z.object({}), output: profilesResultSchema });

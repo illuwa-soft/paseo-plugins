@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.0]
+
+- The screen lists the agent profiles saved on this daemon, with each one's provider, model,
+  thinking level and mode. The list is read only: a preset never changes a profile.
+
 ## [0.3.0]
 
 - Only enabled triggers are shown and switched: a whitelisted or unmanaged trigger with
