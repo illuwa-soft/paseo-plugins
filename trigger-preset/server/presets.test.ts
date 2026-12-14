@@ -12,7 +12,7 @@ import { createPresets, installedDirectory } from "./presets";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const exec = promisify(execFile);
 
-const OWNERS = ["implement", "paseo-host-issue-owner", "paseo-hub-issue-owner", "taskmarket-decision"];
+const OWNERS = ["implement", "paseo-hub-issue-owner", "taskmarket-decision"];
 
 let base: string;
 let hub: string;
@@ -66,7 +66,7 @@ test("the presets the screen offers are the ones the CLI knows", async () => {
 test("status reports the matching preset and what it leaves alone", async () => {
   const result = await presets().status();
   expect(result).toMatchObject({ status: "ok", matches: ["claude"], unmanaged: ["smoke-hub"] });
-  expect(result.status === "ok" && result.triggers).toHaveLength(13);
+  expect(result.status === "ok" && result.triggers).toHaveLength(12);
 });
 
 test("a disabled trigger is neither listed nor switched", async () => {
@@ -76,14 +76,14 @@ test("a disabled trigger is neither listed nor switched", async () => {
   const status = await presets().status();
   expect(status).toMatchObject({ status: "ok", matches: ["claude"], unmanaged: [] });
   expect(status.status === "ok" && status.triggers.map((t) => t.name)).not.toContain("taskmarket-decision");
-  expect(await presets().switchTo("normal", await previewed("normal"))).toMatchObject({ status: "ok", changed: 3 });
+  expect(await presets().switchTo("normal", await previewed("normal"))).toMatchObject({ status: "ok", changed: 2 });
   expect(await readFile(join(hub, "taskmarket-decision.yml"), "utf8")).toBe(disabled);
 });
 
 test("a preview lists every change and deploys nothing", async () => {
   const result = await presets().preview("normal");
   expect(result.status === "ok" && result.changes.map((change) => change.name)).toEqual(
-    ["implement", "paseo-host-issue-owner", "paseo-hub-issue-owner", "taskmarket-decision"],
+    ["implement", "paseo-hub-issue-owner", "taskmarket-decision"],
   );
   expect(result.status === "ok" && result.changes[0]).toMatchObject({ before: "claude · claude-sonnet-5-5 · bypassPermissions", after: "glm-hub · haiku · medium · bypassPermissions" });
   expect(deploys.every((args) => args.includes("--dry-run"))).toBe(true);
@@ -107,8 +107,8 @@ test("a switch deploys only the changed files, keeps a backup and can be reverse
     await cp(join(project, ".paseo/triggers"), hub, { recursive: true });
   };
   const result = await presets().switchTo("normal", await previewed("normal"));
-  expect(result).toMatchObject({ status: "ok", changed: 4 });
-  expect(deployed).toHaveLength(4);
+  expect(result).toMatchObject({ status: "ok", changed: 3 });
+  expect(deployed).toHaveLength(3);
   expect(await presets().status()).toMatchObject({ matches: ["normal"] });
   const backup = result.status === "ok" ? result.backup : "";
   expect(await readFile(join(backup, "implement.yml"), "utf8")).toBe(before);
@@ -127,7 +127,7 @@ test("a second switch while one runs is refused", async () => {
   const shared = presets();
   const first = shared.switchTo("glm", fingerprint);
   expect(await shared.switchTo("glm", fingerprint)).toMatchObject({ status: "error", message: "다른 전환이 진행 중입니다." });
-  expect(await first).toMatchObject({ status: "ok", changed: 13 });
+  expect(await first).toMatchObject({ status: "ok", changed: 12 });
   expect(await shared.switchTo("claude", await previewed("claude"))).toMatchObject({ status: "ok" });
 });
 

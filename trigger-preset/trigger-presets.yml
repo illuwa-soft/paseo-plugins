@@ -3,7 +3,7 @@ claude_smoke:
   passed: true
   evidence: https://github.com/illuwa-soft/paseo-hub/blob/main/docs/claude-smoke-validation.md
 roles:
-  owner: [implement, paseo-hub-issue-owner, paseo-host-issue-owner, taskmarket-decision]
+  owner: [implement, paseo-hub-issue-owner, taskmarket-decision]
   review: [code-review, paseo-hub-pr-owner, paseo-host-pr-owner,
            paseo-hub-review-pr-created, paseo-hub-review-pr-ready-for-review, paseo-hub-review-pr-synchronized,
            paseo-host-review-pr-created, paseo-host-review-pr-ready-for-review, paseo-host-review-pr-synchronized]
