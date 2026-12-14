@@ -375,5 +375,41 @@ class TriggerPresetTest(unittest.TestCase):
         self.assertNotIn('claude_smoke', output)
 
 
+
+class EnabledOnlyTest(unittest.TestCase):
+    """Only enabled triggers are shown and rewritten; a disabled one is left byte-for-byte."""
+
+    run_cli = TriggerPresetTest.run_cli
+    apply = TriggerPresetTest.apply
+    setUp = TriggerPresetTest.setUp
+
+    def disable(self, name):
+        path = self.triggers / (name + '.yml')
+        path.write_bytes(trigger(name).replace(f'name: {name}\n'.encode(), f'name: {name}\nenabled: false\n'.encode()))
+        return path.read_bytes()
+
+    def test_disabled_trigger_is_not_shown_and_never_rewritten(self):
+        disabled = self.disable('review')
+        status = self.run_cli('status')
+        self.assertIn('owner owner:', status)
+        self.assertNotIn('review', status)
+        self.apply('opus')
+        self.assertEqual((self.out / 'review.yml').read_bytes(), disabled)
+        self.assertIn(b'model: claude-opus-5-5', (self.out / 'owner.yml').read_bytes())
+        self.assertIn('일치 프리셋: opus', self.run_cli('status', source=self.out))
+
+    def test_explicit_enabled_true_is_managed(self):
+        (self.triggers / 'owner.yml').write_bytes(trigger('owner').replace(b'name: owner\n', b'name: owner\nenabled: true\n'))
+        self.assertIn('owner owner:', self.run_cli('status'))
+
+    def test_disabled_unmanaged_trigger_is_not_shown(self):
+        self.disable('unmanaged')
+        self.assertNotIn('unmanaged', self.run_cli('status'))
+
+    def test_enabled_must_be_a_boolean(self):
+        (self.triggers / 'owner.yml').write_bytes(trigger('owner').replace(b'name: owner\n', b'name: owner\nenabled: yes\n'))
+        self.assertIn('enabled', self.run_cli('status', code=2))
+
+
 if __name__ == '__main__':
     unittest.main()

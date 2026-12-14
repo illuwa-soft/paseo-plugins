@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.0]
+
+- Only enabled triggers are shown and switched: a whitelisted or unmanaged trigger with
+  `enabled: false` no longer appears on the screen, and a switch leaves it exactly as it is. A
+  preset is "in use" when every enabled whitelisted trigger matches it.
+
 ## [0.2.0]
 
 - The `opus` preset is now called `claude`, and its owner role runs Claude Sonnet while review stays on
