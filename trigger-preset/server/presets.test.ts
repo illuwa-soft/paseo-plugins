@@ -76,16 +76,17 @@ test("a disabled trigger is neither listed nor switched", async () => {
   const status = await presets().status();
   expect(status).toMatchObject({ status: "ok", matches: ["claude"], unmanaged: [] });
   expect(status.status === "ok" && status.triggers.map((t) => t.name)).not.toContain("taskmarket-decision");
-  expect(await presets().switchTo("normal", await previewed("normal"))).toMatchObject({ status: "ok", changed: 2 });
+  // normal은 담당 역할과 리뷰 역할을 모두 바꾸므로 꺼진 taskmarket-decision만 빠진다.
+  expect(await presets().switchTo("normal", await previewed("normal"))).toMatchObject({ status: "ok", changed: 11 });
   expect(await readFile(join(hub, "taskmarket-decision.yml"), "utf8")).toBe(disabled);
 });
 
 test("a preview lists every change and deploys nothing", async () => {
   const result = await presets().preview("normal");
-  expect(result.status === "ok" && result.changes.map((change) => change.name)).toEqual(
-    ["implement", "paseo-hub-issue-owner", "taskmarket-decision"],
-  );
-  expect(result.status === "ok" && result.changes[0]).toMatchObject({ before: "claude · claude-sonnet-5-5 · bypassPermissions", after: "glm-hub · haiku · medium · bypassPermissions" });
+  const changes = result.status === "ok" ? result.changes : [];
+  expect(changes.map((change) => change.name)).toHaveLength(12);
+  expect(changes.find((change) => change.name === "implement")).toMatchObject({ before: "claude · claude-sonnet-5-5 · bypassPermissions", after: "glm-hub · haiku · medium · bypassPermissions" });
+  expect(changes.find((change) => change.name === "code-review")).toMatchObject({ before: "claude · claude-opus-5-5 · bypassPermissions", after: "glm-hub · opus · bypassPermissions" });
   expect(deploys.every((args) => args.includes("--dry-run"))).toBe(true);
   expect(await previewed("claude")).not.toBe("");
 });
@@ -107,8 +108,8 @@ test("a switch deploys only the changed files, keeps a backup and can be reverse
     await cp(join(project, ".paseo/triggers"), hub, { recursive: true });
   };
   const result = await presets().switchTo("normal", await previewed("normal"));
-  expect(result).toMatchObject({ status: "ok", changed: 3 });
-  expect(deployed).toHaveLength(3);
+  expect(result).toMatchObject({ status: "ok", changed: 12 });
+  expect(deployed).toHaveLength(12);
   expect(await presets().status()).toMatchObject({ matches: ["normal"] });
   const backup = result.status === "ok" ? result.backup : "";
   expect(await readFile(join(backup, "implement.yml"), "utf8")).toBe(before);

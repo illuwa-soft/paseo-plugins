@@ -12,9 +12,10 @@ presets:
     owner: {provider: claude, model: claude-sonnet-5-5, mode: bypassPermissions}
     review: {provider: claude, model: claude-opus-5-5, mode: bypassPermissions}
   # glm-hub: paseo-host 설치기가 등록하는 GLM 코딩플랜 provider. 별칭 haiku(owner)와 opus(review)는 GLM 모델로 대응된다(~/.paseo/glm.env).
+  # normal의 review는 GLM 최상위 모델(opus 별칭, GLM 5.4)을 provider 기본 사고 수준으로 쓴다. glm 프리셋(medium)과 값이 달라야 두 프리셋이 구별된다.
   glm:
     owner: {provider: glm-hub, model: haiku, thinkingOptionId: medium, mode: bypassPermissions}
     review: {provider: glm-hub, model: opus, thinkingOptionId: medium, mode: bypassPermissions}
   normal:
     owner: {provider: glm-hub, model: haiku, thinkingOptionId: medium, mode: bypassPermissions}
-    review: {provider: claude, model: claude-opus-5-5, mode: bypassPermissions}
+    review: {provider: glm-hub, model: opus, mode: bypassPermissions}

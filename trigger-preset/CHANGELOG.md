@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.5.0]
+
+- The `normal` preset reviews with the top GLM model: its review role runs the `opus` alias (GLM 5.4)
+  on `glm-hub` with the provider's default thinking effort instead of Claude Opus. `glm` keeps
+  `medium`, so the two presets stay distinguishable.
+
 ## [0.4.0]
 
 - The screen lists the agent profiles saved on this daemon, with each one's provider, model,

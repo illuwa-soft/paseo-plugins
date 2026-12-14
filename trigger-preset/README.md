@@ -7,9 +7,9 @@
 | --- | --- | --- |
 | `claude` | Claude Sonnet | Claude Opus |
 | `glm` | GLM 5.3 Flash | GLM 5.4 |
-| `normal` | GLM 5.3 Flash | Claude Opus |
+| `normal` | GLM 5.3 Flash | GLM 5.4 (provider 기본 사고 수준) |
 
-GLM의 사고 수준은 `medium`이며 Z.ai는 이를 `high`로 [변환해 처리한다](https://docs.z.ai/devpack/latest-model).
+`normal`의 리뷰는 사고 수준을 정하지 않아 provider 기본값을 쓴다. 나머지 GLM의 사고 수준은 `medium`이며 Z.ai는 이를 `high`로 [변환해 처리한다](https://docs.z.ai/devpack/latest-model).
 
 ## 플러그인
 

@@ -8,7 +8,7 @@ export const STATUS_KEY = ["trigger-preset", "status"] as const;
 export const PRESET_SUMMARY: Record<Preset, string> = {
   claude: "구현은 Claude Sonnet, 리뷰는 Claude Opus가 맡습니다.",
   glm: "구현은 GLM 5.3 Flash, 리뷰는 GLM 5.4가 맡습니다.",
-  normal: "구현은 GLM 5.3 Flash, 리뷰는 Claude Opus가 맡습니다.",
+  normal: "구현은 GLM 5.3 Flash, 리뷰는 GLM 5.4(기본 사고 수준)가 맡습니다.",
 };
 
 export const ROLE_LABEL = { owner: "구현·이슈 담당", review: "리뷰·PR 담당" } as const;

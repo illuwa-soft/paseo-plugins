@@ -180,9 +180,10 @@ class TriggerPresetTest(unittest.TestCase):
         opus = '{provider: claude, model: claude-opus-5-5, mode: bypassPermissions}'
         haiku = '{provider: glm-hub, model: haiku, thinkingOptionId: medium, mode: bypassPermissions}'
         glm = '{provider: glm-hub, model: opus, thinkingOptionId: medium, mode: bypassPermissions}'
+        glm_top = '{provider: glm-hub, model: opus, mode: bypassPermissions}'
         presets = re.sub(r'^ *#.*\n', '', shipped.split('presets:\n', 1)[1], flags=re.M)
         self.assertEqual(presets, ''.join(f'  {name}:\n    owner: {owner}\n    review: {review}\n' for name, owner, review in
-                                          (('claude', sonnet, opus), ('glm', haiku, glm), ('normal', haiku, opus))))
+                                          (('claude', sonnet, opus), ('glm', haiku, glm), ('normal', haiku, glm_top))))
         self.assertNotIn('codex', shipped)
 
     def test_shipped_presets_round_trip_to_original_bytes(self):
@@ -201,7 +202,8 @@ class TriggerPresetTest(unittest.TestCase):
         opus = b'    provider: claude\n    model: claude-opus-5-5\n    mode: bypassPermissions\n'
         haiku = b'    provider: glm-hub\n    model: haiku\n    thinkingOptionId: medium\n    mode: bypassPermissions\n'
         glm = b'    provider: glm-hub\n    model: opus\n    thinkingOptionId: medium\n    mode: bypassPermissions\n'
-        agents = {'claude': (sonnet, opus), 'glm': (haiku, glm), 'normal': (haiku, opus)}
+        glm_top = b'    provider: glm-hub\n    model: opus\n    mode: bypassPermissions\n'
+        agents = {'claude': (sonnet, opus), 'glm': (haiku, glm), 'normal': (haiku, glm_top)}
         names = roles['owner'] + roles['review']
 
         def expected(preset):
