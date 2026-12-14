@@ -66,7 +66,7 @@ test("the presets the screen offers are the ones the CLI knows", async () => {
 test("status reports the matching preset and what it leaves alone", async () => {
   const result = await presets().status();
   expect(result).toMatchObject({ status: "ok", matches: ["claude"], unmanaged: ["smoke-hub"] });
-  expect(result.status === "ok" && result.triggers).toHaveLength(14);
+  expect(result.status === "ok" && result.triggers).toHaveLength(13);
 });
 
 test("a disabled trigger is neither listed nor switched", async () => {
@@ -127,7 +127,7 @@ test("a second switch while one runs is refused", async () => {
   const shared = presets();
   const first = shared.switchTo("glm", fingerprint);
   expect(await shared.switchTo("glm", fingerprint)).toMatchObject({ status: "error", message: "다른 전환이 진행 중입니다." });
-  expect(await first).toMatchObject({ status: "ok", changed: 14 });
+  expect(await first).toMatchObject({ status: "ok", changed: 13 });
   expect(await shared.switchTo("claude", await previewed("claude"))).toMatchObject({ status: "ok" });
 });
 
