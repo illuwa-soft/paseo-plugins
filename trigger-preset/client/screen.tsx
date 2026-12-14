@@ -3,7 +3,7 @@ import { Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { type HubStatus, PRESETS, type Preset, previewRpc, sessionsRpc, statusRpc, switchRpc } from "../shared/contracts";
+import { type HubStatus, PRESETS, type Preset, previewRpc, profilesRpc, sessionsRpc, statusRpc, switchRpc } from "../shared/contracts";
 import { PRESET_SUMMARY, PRESET_TITLE, ROLE_LABEL, STATUS_KEY } from "./model";
 import { makeStyles, type Styles } from "./styles";
 
@@ -130,6 +130,29 @@ function TriggerList({ status, styles }: { status: HubStatus; styles: Styles }) 
   );
 }
 
+/** This daemon's saved agent profiles; shown for reference, never changed by a preset. */
+function Profiles({ styles }: { styles: Styles }) {
+  const load = useRpc(profilesRpc);
+  const query = useQuery({ queryKey: ["trigger-preset", "profiles"], queryFn: () => load({}) });
+  return (
+    <View style={styles.card}>
+      <Text style={styles.heading}>macmini에 저장된 에이전트 프로필</Text>
+      <Text style={styles.muted}>프리셋을 바꿔도 이 프로필은 바뀌지 않습니다.</Text>
+      {query.error ? <ErrorText message={String(query.error)} styles={styles} /> : null}
+      {query.data?.status === "error" ? <ErrorText message={query.data.message} styles={styles} /> : null}
+      {query.data?.status === "ok" && query.data.profiles.length === 0 ? <Text style={styles.muted}>저장된 프로필이 없습니다.</Text> : null}
+      {query.data?.status === "ok"
+        ? query.data.profiles.map((profile) => (
+            <View key={profile.id} style={styles.item}>
+              <Text style={styles.mono}>{profile.name}</Text>
+              <Text style={styles.muted}>{profile.agent}</Text>
+            </View>
+          ))
+        : null}
+    </View>
+  );
+}
+
 function OldSessions({ preset, styles }: { preset: Preset; styles: Styles }) {
   const load = useRpc(sessionsRpc);
   const query = useQuery({ queryKey: ["trigger-preset", "sessions", preset], queryFn: () => load({ preset }), enabled: false });
@@ -189,6 +212,7 @@ export function PresetScreen({ theme, layout }: PluginScreenProps) {
         </Text>
       ) : null}
       {status ? <TriggerList status={status} styles={styles} /> : null}
+      <Profiles styles={styles} />
       {active !== undefined ? <OldSessions preset={active} styles={styles} /> : null}
       {target ? (
         <ConfirmModal key={target} preset={target} theme={theme} compact={layout.compact} onClose={close} onSwitched={close} />
