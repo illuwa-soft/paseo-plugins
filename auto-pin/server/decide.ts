@@ -30,10 +30,9 @@ export function hasHumanMessage(items: readonly TimelineLike[]): boolean {
 export const isSeen = (workspace: WorkspaceLike): boolean =>
   workspace.metadata?.[SEEN_KEY] !== undefined;
 
-/** True when reading the agent's timeline can still change the outcome. */
-export function worthInspecting(agent: AgentLike, workspace: WorkspaceLike): boolean {
-  return !agent.background && agent.workspaceId !== null && !isSeen(workspace);
-}
+/** The workspace an agent's messages can pin; null for background agents and agents with none. */
+export const candidateWorkspace = (agent: AgentLike): string | null =>
+  agent.background ? null : agent.workspaceId;
 
 export type Decision =
   | { action: "skip" }
@@ -46,7 +45,7 @@ export function decide(input: {
   workspace: WorkspaceLike;
 }): Decision {
   const { agent, items, workspace } = input;
-  if (!worthInspecting(agent, workspace)) return { action: "skip" };
+  if (candidateWorkspace(agent) === null || isSeen(workspace)) return { action: "skip" };
   if (!hasHumanMessage(items)) return { action: "skip" };
   return { action: "mark", pin: !workspace.pinnedAt };
 }

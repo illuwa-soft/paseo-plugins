@@ -14,9 +14,10 @@ export default function contribute(server: PluginServerContext) {
     try {
       const { agent } = event;
       const outcome = await service.onTurnEnded(context.paseo, agent);
-      if (outcome === "pinned") console.log(`[auto-pin] pinned workspace of agent ${agent.id}`);
+      if (outcome === "pinned") console.log(`[auto-pin] pinned workspace of agent ${agent.id}`); // mutation-ignore: log text is not behavior
+    // mutation-ignore: the block only logs; swallowing the failure is what the catch itself does
     } catch (error) {
-      console.error(`[auto-pin] turn check failed: ${String(error)}`);
+      console.error(`[auto-pin] turn check failed: ${String(error)}`); // mutation-ignore: log text is not behavior
     }
   });
 

@@ -6,7 +6,17 @@ const human = [{ type: "user_message", text: "이거 고쳐 줘" }];
 const agent = { background: false, workspaceId: "w1" };
 const fresh = { pinnedAt: null, metadata: {} };
 
+describe("SEEN_KEY", () => {
+  it("is the documented metadata key", () => {
+    expect(SEEN_KEY).toBe("auto-pin.seenAt");
+  });
+});
+
 describe("hasHumanMessage", () => {
+  it("does not count a user_message without text", () => {
+    expect(hasHumanMessage([{ type: "user_message" }])).toBe(false);
+  });
+
   it("counts a user_message typed by a person", () => {
     expect(hasHumanMessage(human)).toBe(true);
   });
