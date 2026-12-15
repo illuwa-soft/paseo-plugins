@@ -13,6 +13,7 @@ Plugins for [Paseo](https://paseo.sh). One folder per plugin, each self-containe
 | [`browser-only/`](browser-only) | `paseo-browser-only` | 이 포크 전용. 모든 Paseo agent에 Paseo 브라우저를 먼저 쓰라는 지침을 넣고, Claude Code·Codex에는 브라우저 차단 훅을 켭니다. npm에 배포하지 않습니다. |
 | [`trigger-preset/`](trigger-preset) | `trigger-preset` | 이 포크 전용. Paseo Hub 트리거의 모델 프리셋(claude·glm·normal)을 보고 전환합니다. `trigger-preset` CLI도 여기 있습니다. npm에 배포하지 않습니다. |
 | [`vscode-open-remote/`](vscode-open-remote) | `vscode-open-remote` | [panrafal/paseo-plugins](https://github.com/panrafal/paseo-plugins/tree/main/vscode-open-remote)에서 옮긴 수정본. composer 위 Editor 버튼으로 agent 작업 폴더를 VS Code Remote-SSH·Cursor·vscode.dev로 엽니다. npm에 배포하지 않습니다. |
+| [`auto-pin/`](auto-pin) | `auto-pin` | 이 포크 전용. 사람이 메시지를 보낸 세션의 워크스페이스를 사이드바 "고정됨"에 한 번 자동으로 올립니다. npm에 배포하지 않습니다. |
 
 ## Install
 
