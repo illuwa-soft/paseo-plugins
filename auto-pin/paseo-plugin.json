@@ -1,0 +1,8 @@
+{
+  "id": "auto-pin",
+  "name": "자동 고정",
+  "description": "Pins the workspace of a session once a human has sent it a message",
+  "requirements": {
+    "paseo": ">=0.20.2"
+  }
+}
