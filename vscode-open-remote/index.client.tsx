@@ -1,4 +1,5 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
+import { contributeHeaderButtons } from "./client/header";
 import { contributeClient } from "./client/pill";
 import { SettingsSurface } from "./client/settings";
 
@@ -21,7 +22,9 @@ export default function contribute(client: PluginClientContext) {
   });
 
   const removePills = contributeClient(client);
+  const removeHeaderButtons = contributeHeaderButtons(client);
   return () => {
+    removeHeaderButtons();
     removePills();
     removeCommand();
     removeSettings();
