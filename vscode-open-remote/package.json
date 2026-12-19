@@ -1,7 +1,7 @@
 {
   "name": "vscode-open-remote",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Composer pill that opens a remote agent's working directory in VS Code, Cursor, or vscode.dev on tablet.",
   "scripts": {
     "typecheck": "tsc --noEmit",
