@@ -6,8 +6,9 @@ run would archive or keep, and why.
 ## How it works
 
 The daemon side runs a planner every hour on the hour (or every N minutes). The planner reads the
-live agent list, the agent records under `~/.paseo/agents`, `~/.paseo/projects/workspaces.json`,
-the workspace and terminal lists, and `git status` of worktrees. It decides:
+live agent list, the agent records under `~/.paseo/agents`, the workspace registry
+(`~/.paseo/projects/workspaces.v2.json`, or `workspaces.json` while that file does not exist), the
+workspace and terminal lists, and `git status` of worktrees. It decides:
 
 - AI-created agents (bot, Factory and Hub labels or a Hub first prompt) that are idle past the AI
   idle threshold (default 10 minutes) are archived.
@@ -44,3 +45,7 @@ resume counters and the Markdown report of each executed run live in
 `~/.local/state/illuwa-bots/bot-session-cleanup`, shared with the earlier launchd script so the two
 never archive at once (preview runs do not take the lock). Nothing is sent off the machine. Archiving a Paseo-owned worktree workspace
 removes its worktree directory.
+
+The planner stops with an error and archives nothing when the workspace registry is missing or is
+not a list of records. A Paseo that moves the registry into `paseo.db` leaves an object at that
+path, which this plugin does not read.

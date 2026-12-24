@@ -3,10 +3,14 @@
 Takes over the hourly `bot-session-cleanup` launchd job (`run.sh` + `plan.py` in
 `~/.local/share/illuwa-bots/bot-session-cleanup`).
 
-- `server/plan.py` is that planner, vendored. With no `CLEANUP_*` settings variables it prints
-  byte-for-byte what the launchd copy printed; keep it that way. Settings reach it only through
-  environment variables (see its docstring). Never move a rule into TypeScript without proving the
-  dry-run output matches on the same input.
+- `server/plan.py` is that planner, vendored. With no `CLEANUP_*` settings variables and the same
+  registry content it prints byte-for-byte what the launchd copy printed; keep it that way. It
+  deliberately diverges in one thing (0.1.2, #122): it reads the registry from
+  `workspaces.v2.json` first and from `workspaces.json` only while that file is missing, and exits
+  3 when the registry is not a list of records. The launchd copy reads `workspaces.json` alone,
+  which Paseo has not written since 0.22. Settings reach it only through environment variables
+  (see its docstring). Never move a rule into TypeScript without proving the dry-run output matches
+  on the same input.
 - The server bundle is evaluated without a file location, so the planner travels as a string:
   after editing `plan.py`, run `npm run sync-plan`. `server/plan.test.ts` fails when they differ.
 - The lock is `~/.local/state/illuwa-bots/bot-session-cleanup/run.lock` — the one `run.sh`

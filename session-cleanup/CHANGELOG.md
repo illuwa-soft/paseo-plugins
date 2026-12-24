@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.1.2]
+
+- Reads pins, parents and creation times from `~/.paseo/projects/workspaces.v2.json`, the
+  registry Paseo 0.22 writes, and from `workspaces.json` only where the v2 file does not exist.
+  The planner had kept reading the older file, which Paseo 0.22 and newer never update: workspaces
+  created since the upgrade were never archived, and workspaces pinned since then were not
+  protected.
+- Stops with an error and archives nothing when the registry is missing, unreadable or not a list
+  of records. A Paseo that moves the registry into `paseo.db` leaves an object at that path, which
+  would otherwise read as an empty registry with nothing pinned.
+
 ## [0.1.1]
 
 - Display name is now "Paseo 세션 정리" in the sidebar, screen header, settings tab and plugin list.
