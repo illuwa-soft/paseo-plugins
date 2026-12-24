@@ -43,6 +43,14 @@ and replaces rule 5 with "keep only what a human pinned": it does not consult or
   missing from every remote; a dirty or unpushed worktree keeps its workspace.
 Rule 4 (usage-limit resume) is unchanged.
 
+Workspace registry (2026-12-24). Pins, parents and creation times come from the file the
+daemon writes: `~/.paseo/projects/workspaces.v2.json` since Paseo 0.22, and `workspaces.json`
+only while that file is missing, because once the v2 file exists the daemon never reads or
+writes the older one. A registry that is missing, unreadable or anything but a JSON array of
+records is never read as empty (a Paseo that moved the registry to paseo.db leaves an object
+there): pin-ttl exits 3 before printing an action, rule 5 is skipped, and explain lists no
+workspace.
+
 Plugin configuration (session-cleanup Paseo plugin, 2026-12-07). Every variable is optional and
 an unset, empty, non-numeric or non-positive value keeps the production default, so the plain
 invocation above prints exactly what the launchd run.sh printed:
@@ -105,7 +113,8 @@ WHY_AI, WHY_PIN, WHY_WS = {}, {}, {}
 
 def keep(table, key, reason):
     table.setdefault(key, reason)
-WORKSPACES = Path.home() / ".paseo/projects/workspaces.json"
+WORKSPACES_V2 = Path.home() / ".paseo/projects/workspaces.v2.json"
+WORKSPACES_LEGACY = Path.home() / ".paseo/projects/workspaces.json"
 CONFIG = Path.home() / ".paseo/config.json"
 MAX_ATTEMPTS = 3
 MAX_RESUMES = 3
@@ -118,6 +127,37 @@ RESET_RE = re.compile(
     r"resets\s+(?:(?P<md>[A-Z][a-z]{2} \d{1,2}),?\s+)?(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s*(?P<ap>am|pm)\s*\((?P<tz>[^)]+)\)",
     re.I,
 )
+
+
+class RegistryError(ValueError):
+    """The workspace registry cannot be read as a list of records.
+
+    A ValueError on purpose: rule 5 and explain already skip a failed lookup, so they skip this
+    one too. pin-ttl is the only caller that lets it out, to main, which exits 3 on it.
+    """
+
+
+def workspace_records():
+    """Every record of the workspace registry, or RegistryError when it cannot be trusted.
+
+    Paseo 0.22 moved the registry to `workspaces.v2.json` and from then on neither reads nor
+    writes `workspaces.json`, even while the new file holds no records. So the older file is
+    consulted only while the v2 one is missing, and a registry that is missing, unreadable or
+    not a JSON array of records is an error rather than empty: read as empty it would plan
+    every workspace as unpinned. A Paseo that moved the registry to paseo.db leaves an object
+    at the v2 path.
+    """
+    for path in (WORKSPACES_V2, WORKSPACES_LEGACY):
+        try:
+            records = json.loads(path.read_text())
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError) as error:
+            raise RegistryError(f"{path} cannot be read") from error
+        if not isinstance(records, list) or not all(isinstance(w, dict) for w in records):
+            raise RegistryError(f"{path} is not a list of workspace records")
+        return records
+    raise RegistryError(f"no workspace registry at {WORKSPACES_V2} or {WORKSPACES_LEGACY}")
 
 
 def ts(value):
@@ -222,12 +262,11 @@ def empty_workspace_actions(live, all_records, now):
     try:
         listed = {w["workspaceId"] for w in paseo_json("workspace", "ls")}
         terminals = {t.get("workspaceId") for t in paseo_json("terminal", "ls", "--all")}
-        raw = json.loads(WORKSPACES.read_text())
+        items = workspace_records()
         root = os.path.realpath(json.loads(CONFIG.read_text())["worktrees"]["root"])
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
         return []
-    items = raw if isinstance(raw, list) else raw.get("workspaces", list(raw.values()))
-    active = [w for w in items if isinstance(w, dict) and not w.get("archivedAt")]
+    active = [w for w in items if not w.get("archivedAt")]
     parents = {w.get("parentWorkspaceId") for w in active if w.get("parentWorkspaceId")}
     busy = {a.get("workspaceId") for a in live.values()} | terminals
     by_ws = {}
@@ -282,15 +321,17 @@ def worktree_safe(path):
 
 
 def pin_ttl_actions(live, records, all_records, now, self_id, already=()):
-    """Policy pin-ttl. Returns (agent_actions, workspace_actions)."""
+    """Policy pin-ttl. Returns (agent_actions, workspace_actions), or None on a lookup failure.
+
+    Raises RegistryError when the workspace registry cannot be trusted; main exits 3 on it.
+    """
     try:
         listed = {w["workspaceId"] for w in paseo_json("workspace", "ls")}
         terminals = {t.get("workspaceId") for t in paseo_json("terminal", "ls", "--all")}
-        raw = json.loads(WORKSPACES.read_text())
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
         return None
-    items = raw if isinstance(raw, list) else raw.get("workspaces", list(raw.values()))
-    active = {w.get("workspaceId"): w for w in items if isinstance(w, dict) and not w.get("archivedAt")}
+    items = workspace_records()
+    active = {w.get("workspaceId"): w for w in items if not w.get("archivedAt")}
     pinned = {wid for wid, w in active.items() if w.get("pinnedAt")}
 
     def newest(recs):
@@ -416,7 +457,12 @@ def main():
         else:
             keep(WHY_AI, aid, "human-origin")
     if pin_ttl:
-        planned = pin_ttl_actions(live, records, all_records, now, self_id, {a[1] for a in actions})
+        try:
+            planned = pin_ttl_actions(live, records, all_records, now, self_id, {a[1] for a in actions})
+        except RegistryError as error:
+            # Nothing is printed below, so nothing is archived in this run.
+            print(f"pin-ttl: {error}", file=sys.stderr)
+            sys.exit(3)
         if planned is None:
             print("pin-ttl: workspace/terminal lookup failed", file=sys.stderr)
             sys.exit(3)
@@ -465,11 +511,10 @@ def explain(now, live, records, all_records, actions, pin_ttl):
     """Verdict, reason and age for every live agent and listed workspace (CLEANUP_EXPLAIN=1)."""
     try:
         listed = paseo_json("workspace", "ls")
-        raw = json.loads(WORKSPACES.read_text())
+        items = workspace_records()
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
-        listed, raw = [], []
-    items = raw if isinstance(raw, list) else raw.get("workspaces", list(raw.values()))
-    meta = {w.get("workspaceId"): w for w in items if isinstance(w, dict)}
+        listed, items = [], []
+    meta = {w.get("workspaceId"): w for w in items}
     acted = {a[1]: a for a in actions}
 
     def hours(recs, *extra):
