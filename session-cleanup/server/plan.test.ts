@@ -154,6 +154,11 @@ describe("plan.py workspace registry", () => {
     await mkdir(join(fx.home, ".paseo/projects/workspaces.v2.json"));
     expect(run(fx, {}).status).toBe(3);
 
+    // The older file is held to the same standard once it is the one being read.
+    await fx.registry("workspaces.v2.json", null);
+    await fx.registry("workspaces.json", tombstone);
+    expect(run(fx, {}).status).toBe(3);
+
     // Missing altogether.
     await fx.registry("workspaces.v2.json", null);
     await fx.registry("workspaces.json", null);

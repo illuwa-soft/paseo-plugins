@@ -46,6 +46,7 @@ resume counters and the Markdown report of each executed run live in
 never archive at once (preview runs do not take the lock). Nothing is sent off the machine. Archiving a Paseo-owned worktree workspace
 removes its worktree directory.
 
-The planner stops with an error and archives nothing when the workspace registry is missing or is
-not a list of records. A Paseo that moves the registry into `paseo.db` leaves an object at that
-path, which this plugin does not read.
+While TTL archive is on, the planner stops with an error and archives nothing when the workspace
+registry is missing or is not a list of records; with TTL archive off, the run goes on and the
+preview lists no workspace. A Paseo that moves the registry into `paseo.db` leaves an object at
+that path, which this plugin does not read.

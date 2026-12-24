@@ -114,7 +114,7 @@ WHY_AI, WHY_PIN, WHY_WS = {}, {}, {}
 def keep(table, key, reason):
     table.setdefault(key, reason)
 WORKSPACES_V2 = Path.home() / ".paseo/projects/workspaces.v2.json"
-WORKSPACES = Path.home() / ".paseo/projects/workspaces.json"
+WORKSPACES_LEGACY = Path.home() / ".paseo/projects/workspaces.json"
 CONFIG = Path.home() / ".paseo/config.json"
 MAX_ATTEMPTS = 3
 MAX_RESUMES = 3
@@ -130,7 +130,11 @@ RESET_RE = re.compile(
 
 
 class RegistryError(ValueError):
-    """The workspace registry cannot be read as a list of records."""
+    """The workspace registry cannot be read as a list of records.
+
+    A ValueError on purpose: rule 5 and explain already skip a failed lookup, so they skip this
+    one too. pin-ttl is the only caller that lets it out, to main, which exits 3 on it.
+    """
 
 
 def workspace_records():
@@ -143,7 +147,7 @@ def workspace_records():
     every workspace as unpinned. A Paseo that moved the registry to paseo.db leaves an object
     at the v2 path.
     """
-    for path in (WORKSPACES_V2, WORKSPACES):
+    for path in (WORKSPACES_V2, WORKSPACES_LEGACY):
         try:
             records = json.loads(path.read_text())
         except FileNotFoundError:
@@ -153,7 +157,7 @@ def workspace_records():
         if not isinstance(records, list) or not all(isinstance(w, dict) for w in records):
             raise RegistryError(f"{path} is not a list of workspace records")
         return records
-    raise RegistryError(f"no workspace registry at {WORKSPACES_V2} or {WORKSPACES}")
+    raise RegistryError(f"no workspace registry at {WORKSPACES_V2} or {WORKSPACES_LEGACY}")
 
 
 def ts(value):
@@ -317,7 +321,10 @@ def worktree_safe(path):
 
 
 def pin_ttl_actions(live, records, all_records, now, self_id, already=()):
-    """Policy pin-ttl. Returns (agent_actions, workspace_actions), or None on a lookup failure."""
+    """Policy pin-ttl. Returns (agent_actions, workspace_actions), or None on a lookup failure.
+
+    Raises RegistryError when the workspace registry cannot be trusted; main exits 3 on it.
+    """
     try:
         listed = {w["workspaceId"] for w in paseo_json("workspace", "ls")}
         terminals = {t.get("workspaceId") for t in paseo_json("terminal", "ls", "--all")}

@@ -7,9 +7,10 @@
   The planner had kept reading the older file, which Paseo 0.22 and newer never update: workspaces
   created since the upgrade were never archived, and workspaces pinned since then were not
   protected.
-- Stops with an error and archives nothing when the registry is missing, unreadable or not a list
-  of records. A Paseo that moves the registry into `paseo.db` leaves an object at that path, which
-  would otherwise read as an empty registry with nothing pinned.
+- While TTL archive is on, stops with an error and archives nothing when the registry is missing,
+  unreadable or not a list of records. A Paseo that moves the registry into `paseo.db` leaves an
+  object at that path, which would otherwise read as an empty registry with nothing pinned. With
+  TTL archive off the run goes on and the preview lists no workspace.
 
 ## [0.1.1]
 
