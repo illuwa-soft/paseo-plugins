@@ -181,7 +181,7 @@ export function CleanupScreen({ theme, layout }: PluginScreenProps) {
           <View style={styles.card}>
             <Text style={styles.text}>{countsLine(data.counts)}</Text>
             <Text style={styles.muted}>
-              {`계산 ${formatTime(data.generatedAt)} · AI 유휴 ${data.thresholds.aiIdleMinutes === null ? "끔" : `${data.thresholds.aiIdleMinutes}분`} · 고정 TTL ${data.thresholds.pinTtlHours === null ? "끔" : `${data.thresholds.pinTtlHours}시간`} · 재개 ${data.thresholds.resume ? "켬" : "끔"}`}
+              {`계산 ${formatTime(data.generatedAt)} · AI 유휴 ${data.thresholds.aiIdleMinutes === null ? "끔" : `${data.thresholds.aiIdleMinutes}분`} · 고정 TTL ${data.thresholds.pinTtlHours === null ? "끔" : `${data.thresholds.pinTtlHours}시간`} · AI 오류 ${data.thresholds.aiErrorHours === null ? "끔" : `${data.thresholds.aiErrorHours}시간`} · 재개 ${data.thresholds.resume ? "켬" : "끔"}`}
             </Text>
           </View>
           <View style={styles.row}>

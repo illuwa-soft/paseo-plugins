@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.3]
+
+- New rule, on by default: an agent a bot, Factory or Hub made that stopped in the error state is
+  archived once it is 24 hours old (settings: "AI가 만든 오류 에이전트 보관", threshold in hours).
+  Such agents used to stay forever, because the error marks them as needing attention and the
+  planner read that as waiting for a human; their workspaces stayed with them. Usage-limit errors,
+  which the resume rule owns, agents with an unanswered question and human-made agents are kept.
+
 ## [0.1.2]
 
 - Reads pins, parents and creation times from `~/.paseo/projects/workspaces.v2.json`, the

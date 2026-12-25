@@ -51,6 +51,7 @@ export const previewSchema = z.object({
     aiIdleMinutes: z.number().nullable(),
     pinTtlHours: z.number().nullable(),
     resume: z.boolean(),
+    aiErrorHours: z.number().nullable(),
   }),
   counts: countsSchema,
   projects: z.array(projectSchema),

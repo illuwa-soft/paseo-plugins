@@ -21,7 +21,7 @@ const ws = (id: string, extra: Partial<Explain["workspaces"][number]> = {}): Exp
 const plan: Explain = {
   generatedAt: "2026-12-07T04:30:00+00:00",
   selfId: null,
-  thresholds: { aiIdleMinutes: 10, pinTtlHours: 24, resume: true },
+  thresholds: { aiIdleMinutes: 10, pinTtlHours: 24, resume: true, aiErrorHours: 24 },
   actions: [],
   agents: [
     { id: "a1", name: "bot", workspaceId: "child", status: "idle", result: "archive", reason: "unpinned-idle-24h", hours: 30 },

@@ -12,11 +12,12 @@ import { useState } from "react";
 import { Text } from "react-native";
 import { type CleanupSettings, cleanupSettings, FIXED_PROTECTIONS } from "../shared/settings";
 
-type NumberKey = "pinTtlHours" | "aiIdleMinutes" | "intervalMinutes";
+type NumberKey = "pinTtlHours" | "aiIdleMinutes" | "aiErrorHours" | "intervalMinutes";
 
 const LIMITS: Record<NumberKey, { min: number; max: number }> = {
   pinTtlHours: { min: 1, max: 720 },
   aiIdleMinutes: { min: 1, max: 1440 },
+  aiErrorHours: { min: 1, max: 720 },
   intervalMinutes: { min: 5, max: 1440 },
 };
 
@@ -107,6 +108,13 @@ export function CleanupSettingsScreen({ theme }: PluginSurfaceProps) {
           />
           {numberInput("aiIdleMinutes", "AI 유휴 기준(분)", "기본 10분.", !values.aiIdleEnabled)}
           <SettingsSwitch
+            label="AI가 만든 오류 에이전트 보관"
+            hint="봇·Factory·Hub가 만든 에이전트가 오류로 멈춘 채 지정 시간을 넘기면 보관합니다. 사용량 한도 오류(재개 대상)와 사람 답을 기다리는 질문이 남은 에이전트는 보관하지 않습니다."
+            value={values.aiErrorEnabled}
+            onValueChange={(aiErrorEnabled) => save({ aiErrorEnabled })}
+          />
+          {numberInput("aiErrorHours", "AI 오류 기준(시간)", "기본 24시간.", !values.aiErrorEnabled)}
+          <SettingsSwitch
             label="사용량 한도 해제 후 재개"
             hint="사용량 한도로 멈춘 최신 Factory 에이전트에 재설정 시각이 지나면 '계속'을 보냅니다(에이전트당 3회, 실행당 3개)."
             value={values.resumeEnabled}
@@ -114,7 +122,7 @@ export function CleanupSettingsScreen({ theme }: PluginSurfaceProps) {
           />
           <SettingsAction
             label="숫자 설정 저장"
-            hint={valid ? "TTL·AI 유휴 기준·실행 간격을 바꾼 뒤 누르세요." : "범위를 벗어난 값이 있습니다."}
+            hint={valid ? "TTL·AI 유휴·오류 기준·실행 간격을 바꾼 뒤 누르세요." : "범위를 벗어난 값이 있습니다."}
             actionLabel="저장"
             disabled={!dirty || !valid || settings.saving}
             onPress={saveNumbers}

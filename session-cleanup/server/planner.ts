@@ -17,6 +17,7 @@ export const explainSchema = z.object({
     aiIdleMinutes: z.number().nullable(),
     pinTtlHours: z.number().nullable(),
     resume: z.boolean(),
+    aiErrorHours: z.number().nullable(),
   }),
   actions: z.array(actionSchema),
   agents: z.array(
@@ -56,6 +57,8 @@ export function plannerEnv(settings: CleanupSettings): Record<string, string | u
     CLEANUP_PIN_TTL_HOURS: String(settings.pinTtlHours),
     CLEANUP_AI_IDLE: settings.aiIdleEnabled ? "1" : "0",
     CLEANUP_AI_IDLE_MINUTES: String(settings.aiIdleMinutes),
+    CLEANUP_AI_ERROR: settings.aiErrorEnabled ? "1" : "0",
+    CLEANUP_AI_ERROR_HOURS: String(settings.aiErrorHours),
     CLEANUP_RESUME: settings.resumeEnabled ? "1" : "0",
     CLEANUP_RESUME_STATE: join(legacyStateDir(), "resume-state.json"),
     CLEANUP_EXPLAIN: "1",

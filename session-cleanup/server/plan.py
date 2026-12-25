@@ -43,6 +43,13 @@ and replaces rule 5 with "keep only what a human pinned": it does not consult or
   missing from every remote; a dirty or unpushed worktree keeps its workspace.
 Rule 4 (usage-limit resume) is unchanged.
 
+Rule 6, AI errors (CLEANUP_AI_ERROR=1, 2026-12-25): an AI-created agent (rule 1) whose status is
+error and whose only claim on a human is that error (requiresAttention with attentionReason
+"error", no unresolved asyncQuestions) is archived once its newest createdAt/lastUserMessageAt is
+CLEANUP_AI_ERROR_HOURS old. A usage-limit error is never archived: rule 4 owns it. PASEO_AGENT_ID
+is never touched. It runs after rule 2, so pin-ttl sees the archived agents gone and can archive
+their workspaces in the same run.
+
 Workspace registry (2026-12-24). Pins, parents and creation times come from the file the
 daemon writes: `~/.paseo/projects/workspaces.v2.json` since Paseo 0.22, and `workspaces.json`
 only while that file is missing, because once the v2 file exists the daemon never reads or
@@ -61,6 +68,7 @@ invocation above prints exactly what the launchd run.sh printed:
 - CLEANUP_EXPLAIN=1 prints one JSON document instead of TSV: the same ordered `actions` plus a
   keep/archive/resume verdict, reason code and age in hours for every live agent and every listed
   workspace. Reason codes name the first rule that kept the item.
+- CLEANUP_AI_ERROR=1 turns rule 6 on; CLEANUP_AI_ERROR_HOURS (24) is its age threshold.
 Reason strings carry the configured threshold (`ai-idle-10m`, `unpinned-idle-24h`, ...).
 
 Unlabelled/renamed Hub origin is checked through `paseo logs --tail 100000 --json`.
@@ -99,6 +107,10 @@ AI_IDLE_MINUTES = env_number("CLEANUP_AI_IDLE_MINUTES", 10)
 PIN_TTL_HOURS = env_number("CLEANUP_PIN_TTL_HOURS", 24)
 AI_IDLE_ENABLED = os.environ.get("CLEANUP_AI_IDLE", "1") != "0"
 RESUME_ENABLED = os.environ.get("CLEANUP_RESUME", "1") != "0"
+AI_ERROR_ENABLED = os.environ.get("CLEANUP_AI_ERROR") == "1"
+AI_ERROR_HOURS = env_number("CLEANUP_AI_ERROR_HOURS", 24)
+AI_ERROR_TTL = timedelta(hours=AI_ERROR_HOURS)
+AI_ERROR_REASON = "ai-error-" + span(AI_ERROR_HOURS, "h")
 EXPLAIN = os.environ.get("CLEANUP_EXPLAIN") == "1"
 AI_MIN_IDLE = timedelta(minutes=AI_IDLE_MINUTES)
 WS_MIN_IDLE = timedelta(hours=1)
@@ -191,6 +203,14 @@ def waiting_on_human(rec):
     if any(isinstance(q, dict) and "resolution" not in q for q in questions):
         return True
     return bool(rec.get("requiresAttention")) and rec.get("attentionReason") != "finished"
+
+
+def failed_only(rec):
+    """True when the agent's only claim on a human is its own error (rule 6)."""
+    questions = ((rec.get("persistence") or {}).get("metadata") or {}).get("asyncQuestions") or []
+    if any(isinstance(q, dict) and "resolution" not in q for q in questions):
+        return False
+    return not rec.get("requiresAttention") or rec.get("attentionReason") == "error"
 
 
 def ai_created(aid, agent, rec):
@@ -456,6 +476,19 @@ def main():
             actions.append(("archive", aid, AI_REASON, agent.get("name") or ""))
         else:
             keep(WHY_AI, aid, "human-origin")
+    # Rule 6: AI agents that failed and were left in the error state.
+    for aid, agent in live.items() if AI_ERROR_ENABLED else ():
+        rec = records.get(aid, {})
+        if aid == self_id or agent.get("status") != "error" or not failed_only(rec):
+            continue
+        if LIMIT_RE.search(rec.get("lastError") or ""):
+            continue
+        stamps = [ts(rec.get(k)) for k in ("createdAt", "lastUserMessageAt")]
+        stamps = [stamp for stamp in stamps if stamp]
+        if not stamps or now - max(stamps) < AI_ERROR_TTL:
+            continue
+        if ai_created(aid, agent, rec):
+            actions.append(("archive", aid, AI_ERROR_REASON, agent.get("name") or ""))
     if pin_ttl:
         try:
             planned = pin_ttl_actions(live, records, all_records, now, self_id, {a[1] for a in actions})
@@ -568,6 +601,7 @@ def explain(now, live, records, all_records, actions, pin_ttl):
             "aiIdleMinutes": AI_IDLE_MINUTES if AI_IDLE_ENABLED else None,
             "pinTtlHours": PIN_TTL_HOURS if pin_ttl else None,
             "resume": RESUME_ENABLED,
+            "aiErrorHours": AI_ERROR_HOURS if AI_ERROR_ENABLED else None,
         },
         "actions": [dict(zip(("action", "id", "reason", "name"), a)) for a in actions],
         "agents": agents,
