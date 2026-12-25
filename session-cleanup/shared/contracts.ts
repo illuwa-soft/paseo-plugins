@@ -51,6 +51,7 @@ export const previewSchema = z.object({
     aiIdleMinutes: z.number().nullable(),
     pinTtlHours: z.number().nullable(),
     resume: z.boolean(),
+    aiErrorHours: z.number().nullable(),
   }),
   counts: countsSchema,
   projects: z.array(projectSchema),
@@ -120,6 +121,8 @@ export function reasonLabel(reason: string): string {
   if (reason.startsWith("status:")) return `상태 ${reason.slice("status:".length)}`;
   const idle = /^ai-idle-(.+)m$/.exec(reason);
   if (idle) return `AI 유휴 ${idle[1]}분`;
+  const error = /^ai-error-(.+)h$/.exec(reason);
+  if (error) return `AI 오류 ${error[1]}시간`;
   const agent = /^unpinned-idle-(.+)h$/.exec(reason);
   if (agent) return `비고정 유휴 ${agent[1]}시간`;
   const empty = /^unpinned-empty-(.+)h$/.exec(reason);

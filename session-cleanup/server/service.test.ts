@@ -9,7 +9,7 @@ import { createService } from "./service";
 const explain: Explain = {
   generatedAt: "2026-12-07T04:30:00+00:00",
   selfId: null,
-  thresholds: { aiIdleMinutes: 10, pinTtlHours: 24, resume: true },
+  thresholds: { aiIdleMinutes: 10, pinTtlHours: 24, resume: true, aiErrorHours: 24 },
   actions: [{ action: "archive", id: "a1", reason: "ai-idle-10m", name: "bot" }],
   agents: [{ id: "a1", name: "bot", workspaceId: null, status: "idle", result: "archive", reason: "ai-idle-10m", hours: 2 }],
   workspaces: [],

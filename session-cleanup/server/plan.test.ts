@@ -21,6 +21,7 @@ const AGENTS = [
   { id: "pinned", createdAt: hoursAgo(90), workspaceId: "w-pin", labels: {} },
   { id: "ask", createdAt: hoursAgo(90), workspaceId: "w-ask", labels: {}, requiresAttention: true, attentionReason: "permission" },
 ];
+type FixtureAgent = { id: string; workspaceId: string; labels: Record<string, string>; status?: string } & Record<string, unknown>;
 const WORKSPACES = [
   { workspaceId: "w-old", kind: "local", createdAt: hoursAgo(100) },
   { workspaceId: "w-mid", kind: "local", createdAt: hoursAgo(100) },
@@ -32,7 +33,7 @@ const WORKSPACES = [
 ];
 
 /** A fake HOME with agent records, `workspaces.v2.json` and a `paseo` stub on PATH. */
-async function fixture(agents = AGENTS, workspaces = WORKSPACES) {
+async function fixture(agents: FixtureAgent[] = AGENTS, workspaces = WORKSPACES) {
   const home = await mkdtemp(join(tmpdir(), "sc-plan-"));
   const bin = join(home, "bin");
   const projects = join(home, ".paseo/projects");
@@ -48,7 +49,7 @@ async function fixture(agents = AGENTS, workspaces = WORKSPACES) {
     `#!/bin/sh\ncase "$1 $2" in\n "workspace ls") echo '${JSON.stringify(listed)}';;\n "terminal ls") echo '[]';;\n *) exit 1;;\nesac\n`,
   );
   await chmod(join(bin, "paseo"), 0o755);
-  const live = agents.map((a) => ({ id: a.id, name: a.id, status: "idle", workspaceId: a.workspaceId, labels: a.labels }));
+  const live = agents.map((a) => ({ id: a.id, name: a.id, status: a.status ?? "idle", workspaceId: a.workspaceId, labels: a.labels }));
   /** Replaces a registry file with `content`, or removes it when `content` is null. */
   const registry = async (name: string, content: string | null) => {
     const path = join(projects, name);
@@ -250,5 +251,52 @@ describe("plan.py settings", () => {
     expect(doc.actions.map((a: { id: string }) => a.id)).toEqual(
       plan(fx, {}).split("\n").filter(Boolean).map((line) => line.split("\t")[1]),
     );
+  });
+});
+
+describe("plan.py rule 6 (AI errors)", () => {
+  const failed = (id: string, extra: Record<string, unknown> = {}): FixtureAgent => ({
+    id,
+    createdAt: hoursAgo(30),
+    workspaceId: "w-old",
+    labels: {},
+    title: "Hub agent",
+    status: "error",
+    requiresAttention: true,
+    attentionReason: "error",
+    lastError: "Claude Code process exited with code 78",
+    ...extra,
+  });
+  const AGENTS_6: FixtureAgent[] = [
+    failed("err"),
+    failed("err-young", { createdAt: hoursAgo(2) }),
+    failed("err-limit", { lastError: "You've hit your usage limit · resets 3pm (Asia/Seoul)" }),
+    failed("err-human", { title: "사람 세션" }),
+    failed("err-ask", { persistence: { metadata: { asyncQuestions: [{ id: "q" }] } } }),
+    failed("err-perm", { attentionReason: "permission" }),
+  ];
+  const archived = (tsv: string) => tsv.split("\n").filter(Boolean).map((line) => line.split("\t").slice(0, 3).join(" "));
+
+  it("is off unless CLEANUP_AI_ERROR=1", async () => {
+    const fx = await fixture(AGENTS_6, WORKSPACES);
+    expect(archived(plan(fx, { CLEANUP_POLICY: "" })).filter((a) => a.includes("err"))).toEqual([]);
+  });
+
+  it("archives only old, AI-made, plain errors and frees their workspace", async () => {
+    const fx = await fixture(AGENTS_6, WORKSPACES);
+    const out = archived(plan(fx, { CLEANUP_POLICY: "", CLEANUP_AI_ERROR: "1" }));
+    expect(out).toEqual(["archive err ai-error-24h"]);
+    // Under pin-ttl the workspace still holds the young error, so it stays.
+    const ttl = archived(plan(fx, { CLEANUP_AI_ERROR: "1", CLEANUP_AI_ERROR_HOURS: "1" }));
+    expect(ttl).toContain("archive err-young ai-error-1h");
+    expect(ttl).not.toContain("archive err-limit ai-error-1h");
+  });
+
+  it("lets pin-ttl archive the workspace an error agent held", async () => {
+    const fx = await fixture([failed("err")], WORKSPACES);
+    expect(archived(plan(fx, {}))).not.toContain("archive-workspace w-old unpinned-empty-24h");
+    const out = archived(plan(fx, { CLEANUP_AI_ERROR: "1" }));
+    expect(out).toContain("archive err ai-error-24h");
+    expect(out).toContain("archive-workspace w-old unpinned-empty-24h");
   });
 });
