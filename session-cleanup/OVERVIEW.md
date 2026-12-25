@@ -12,6 +12,9 @@ workspace and terminal lists, and `git status` of worktrees. It decides:
 
 - AI-created agents (bot, Factory and Hub labels or a Hub first prompt) that are idle past the AI
   idle threshold (default 10 minutes) are archived.
+- AI-created agents that stopped in an error, and whose only attention reason is that error, are
+  archived once their creation or last user message is older than the AI error threshold (default
+  24 hours), inside a pinned workspace too. Usage-limit errors are left to the resume rule.
 - Agents outside a pinned workspace that are idle and whose creation or last user message is older
   than the TTL (default 24 hours) are archived. Daemon-bumped `lastActivityAt` and `updatedAt` do
   not count as activity.
@@ -21,8 +24,8 @@ workspace and terminal lists, and `git status` of worktrees. It decides:
 - Factory agents stopped by a usage limit are resumed after the limit resets (3 tries per agent,
   3 agents per run).
 
-Agents waiting on a human, running agents, the current session, terminals, background workspaces,
-dirty or unpushed worktrees and pinned workspaces are always kept.
+Agents waiting on a human (except the AI error case above), running agents, the current session,
+terminals, background workspaces, dirty or unpushed worktrees and pinned workspaces are always kept.
 
 ## Setup
 
@@ -35,6 +38,7 @@ Settings → Plugins → Paseo 세션 정리 when the preview looks right.
 - Mode: preview (record only) or execute (archive and resume).
 - TTL archive on or off, and its hours.
 - AI idle archive on or off, and its minutes.
+- AI error archive on or off, and its hours.
 - Usage-limit resume on or off.
 - Run interval in minutes; 60 runs at the top of each hour.
 

@@ -109,7 +109,7 @@ export function CleanupSettingsScreen({ theme }: PluginSurfaceProps) {
           {numberInput("aiIdleMinutes", "AI 유휴 기준(분)", "기본 10분.", !values.aiIdleEnabled)}
           <SettingsSwitch
             label="AI가 만든 오류 에이전트 보관"
-            hint="봇·Factory·Hub가 만든 에이전트가 오류로 멈춘 채 지정 시간을 넘기면 보관합니다. 사용량 한도 오류(재개 대상)와 사람 답을 기다리는 질문이 남은 에이전트는 보관하지 않습니다."
+            hint="봇·Factory·Hub가 만든 에이전트가 오류 상태이고 생성이나 마지막 사용자 메시지에서 지정 시간이 지났으면 보관합니다. 고정 워크스페이스 안이어도 보관합니다. 사용량 한도 오류(재개 대상)와 사람 답을 기다리는 질문이 남은 에이전트는 보관하지 않습니다."
             value={values.aiErrorEnabled}
             onValueChange={(aiErrorEnabled) => save({ aiErrorEnabled })}
           />
